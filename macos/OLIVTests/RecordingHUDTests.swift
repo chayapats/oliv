@@ -82,18 +82,23 @@ final class RecordingHUDTests: XCTestCase {
     /// this process; SwiftUI eased them at about 20% of a core while the key was
     /// held. They follow the levels, and go with the rest of the pill.
     func testOnScreenWaveformIsDrawnInLayers() async throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                      "Reduce Motion shows a level meter instead of the waveform")
         let hud = RecordingHUDController()
         hud.show(phase: .recording)
-        try await wait("layer waveform") { self.waveform(in: hud.panel?.contentView)?.bars.count == HUDModel.barCount }
-        let wave = try XCTUnwrap(waveform(in: hud.panel?.contentView))
+        try await wait("layer waveform", timeout: 15) { self.laidOutWaveform(of: hud)?.bars.count == HUDModel.barCount }
+        let wave = try XCTUnwrap(laidOutWaveform(of: hud), "views in the pill: \(viewNames(in: hud.panel?.contentView))")
         let quiet = try XCTUnwrap(wave.bars.last).bounds.height
         for _ in 0..<12 { hud.update(level: 1) }
-        try await wait("the newest bar grows") { (wave.bars.last?.bounds.height ?? 0) > quiet + 10 }
+        try await wait("the newest bar grows", timeout: 15) {
+            _ = self.laidOutWaveform(of: hud)
+            return (wave.bars.last?.bounds.height ?? 0) > quiet + 10
+        }
         XCTAssertEqual(wave.bars.first?.bounds.height, quiet, "older bars have not moved yet")
 
         hud.hide()
         try await wait("ordered out") { hud.panel?.isVisible == false }
-        try await wait("emptied") { self.waveform(in: hud.panel?.contentView) == nil }
+        try await wait("emptied", timeout: 15) { self.laidOutWaveform(of: hud) == nil }
     }
 
     /// The layers have to round to pixels themselves, as SwiftUI's layout did
@@ -123,10 +128,26 @@ final class RecordingHUDTests: XCTestCase {
 
     // MARK: Helpers
 
+    /// The pill's waveform view after a layout pass. SwiftUI builds and updates
+    /// its AppKit views when the hosting view lays out; asking for that here
+    /// keeps the test off the display's clock, which a hosted runner may tick
+    /// slowly or not at all.
+    private func laidOutWaveform(of hud: RecordingHUDController) -> WaveformLayerView? {
+        guard let content = hud.panel?.contentView else { return nil }
+        content.needsLayout = true
+        content.layoutSubtreeIfNeeded()
+        return waveform(in: content)
+    }
+
     private func waveform(in view: NSView?) -> WaveformLayerView? {
         guard let view else { return nil }
         if let found = view as? WaveformLayerView { return found }
         return view.subviews.lazy.compactMap { self.waveform(in: $0) }.first
+    }
+
+    private func viewNames(in view: NSView?) -> [String] {
+        guard let view else { return [] }
+        return [String(describing: type(of: view))] + view.subviews.flatMap { self.viewNames(in: $0) }
     }
 
     /// How many pixels the pill view draws on its clear canvas.
