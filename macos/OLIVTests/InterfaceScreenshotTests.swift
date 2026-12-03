@@ -12,7 +12,9 @@
 //     -only-testing:OLIVTests/InterfaceScreenshotTests
 //
 // (HF_HOME points the Models page at an empty folder, so no local paths or
-// model sizes appear in the pictures.)
+// model sizes appear in the pictures.) Add TEST_RUNNER_OLIV_SCREENSHOT_APPEARANCE=dark
+// for dark mode; file names then start with `<language>-dark-`. testReadmeArt
+// renders the real HUD frames and windows the README's images are built from.
 
 import AppKit
 import SwiftUI
@@ -41,6 +43,11 @@ final class InterfaceScreenshotTests: XCTestCase {
 
     private var language: String { Bundle.main.preferredLocalizations.first ?? "en" }
 
+    private var dark: Bool { ProcessInfo.processInfo.environment["OLIV_SCREENSHOT_APPEARANCE"] == "dark" }
+
+    /// `<language>-` or `<language>-dark-`.
+    private var prefix: String { dark ? "\(language)-dark-" : "\(language)-" }
+
     /// Settings with a few Dictionary words, a waiting suggestion and the OLIV
     /// API filled in with a placeholder server (never a real one).
     private func sampleSettings() -> OLIVSettings {
@@ -60,15 +67,22 @@ final class InterfaceScreenshotTests: XCTestCase {
 
     /// `scrolledToEnd` scrolls every scroll view to its end first (the Setup
     /// window is a fixed 520×560 with a scrolling middle).
-    private func render<V: View>(_ view: V, size: CGSize, name: String, scrolledToEnd: Bool = false) throws {
+    /// `transparent` leaves out the window background (the HUD floats over
+    /// other windows).
+    private func render<V: View>(_ view: V, size: CGSize, name: String, scrolledToEnd: Bool = false,
+                                 transparent: Bool = false) throws {
         let root = view
             .environment(\.locale, Locale(identifier: language))
             .frame(width: size.width, height: size.height)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(transparent ? Color.clear : Color(nsColor: .windowBackgroundColor))
         let hosting = NSHostingView(rootView: root)
         hosting.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if transparent {
+            window.isOpaque = false
+            window.backgroundColor = .clear
+        }
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         // Let onAppear, timers and async layout settle before drawing.
@@ -86,7 +100,7 @@ final class InterfaceScreenshotTests: XCTestCase {
         let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-        try png.write(to: outputDir.appendingPathComponent("\(language)-\(name).png"))
+        try png.write(to: outputDir.appendingPathComponent("\(prefix)\(name).png"))
         window.contentView = nil
     }
 
@@ -196,11 +210,15 @@ final class InterfaceScreenshotTests: XCTestCase {
         try render(RecentMenuPreview(), size: CGSize(width: 640, height: 200), name: "menu-recent")
     }
 
+    /// The HUD's fixed canvas (room for the grown live-preview pill and its
+    /// shadow) plus the 10 pt padding the renders add.
+    private static let hudSize = CGSize(width: HUDLayout.canvas.width + 20, height: HUDLayout.canvas.height + 20)
+
     func testRecordingHUD() throws {
         let model = HUDModel()
         model.engineID = "typhoon-turbo-mlx"
         for i in 0..<HUDModel.barCount { model.push(level: Float(abs(sin(Double(i) / 3))) * 0.8) }
-        let size = CGSize(width: 240, height: 76)
+        let size = Self.hudSize
         for phase in [HUDPhase.warming, .recording, .processing] {
             model.phase = phase
             try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-\(phase)")
@@ -250,21 +268,126 @@ final class InterfaceScreenshotTests: XCTestCase {
             try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-notice-\(name)")
         }
     }
+
+    /// What the README's images are made of: the HUD in each mode, frame by
+    /// frame (a made-up speech level, no microphone), with live-preview text,
+    /// its processing and notice states with the symbols the app uses, and a
+    /// report for the current version.
+    func testReadmeArt() throws {
+        let model = HUDModel()
+        let size = Self.hudSize
+        // A speech-like level: syllable bursts under a slower phrase envelope.
+        func level(_ n: Int) -> Float {
+            let t = Double(n) / 30
+            let phrase = 0.55 + 0.45 * sin(t * 1.7)
+            let syllable = max(0, sin(t * 11.0) * 0.8 + sin(t * 23.0 + 1) * 0.35)
+            return Float(min(1, max(0.04, phrase * syllable)))
+        }
+        let modes: [(String, DictationMode, String)] = [
+            ("dictate", .dictate, "typhoon-turbo-mlx"),
+            ("command", .command, "typhoon-turbo-mlx"), ("translate", .translate, "typhoon-turbo-mlx"),
+        ]
+        for (name, mode, engine) in modes {
+            model.mode = mode
+            model.engineID = engine
+            model.resetHistory()
+            model.phase = .recording
+            var n = 0
+            for _ in 0..<HUDModel.barCount { model.push(level: 0.03) }
+            for frame in 0..<36 {
+                for _ in 0..<3 { model.push(level: level(n)); n += 1 }
+                try render(RecordingHUDView(model: model).padding(10), size: size,
+                           name: "readme-hud-\(name)-rec-\(String(format: "%02d", frame))", transparent: true)
+            }
+            model.phase = .processing
+            for frame in 0..<6 {
+                try render(RecordingHUDView(model: model).padding(10), size: size,
+                           name: "readme-hud-\(name)-proc-\(frame)", transparent: true)
+            }
+        }
+        // Live preview: public demo clip mx08 (docs/audio/mx08.mp3) held for its
+        // 4.46 s through the app's own live-preview session (`OLIV
+        // --live-preview-bench`, Typhoon on an M4 Pro) on 3 December 2026. Each
+        // line is what the pill was given, from when it was given: the words
+        // two previews in a row agreed on, then the newest guess. The final
+        // pass then pasted
+        // "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน calendar ด้วยนะ".
+        let previews: [(at: Double, line: LivePreviewLine)] = [
+            (1.07, LivePreviewLine(settled: "", tentative: "เดี๋ยวผมโพสต์ครับครับครับ")),
+            (1.37, LivePreviewLine(settled: "เดี๋ยวผม", tentative: "เฝ้าไว้แล้ว")),
+            (1.70, LivePreviewLine(settled: "เดี๋ยวผม", tentative: " forward อิเมลล์อิเมลล์")),
+            (2.05, LivePreviewLine(settled: "เดี๋ยวผม forward", tentative: " email นัดใหม่ครับ")),
+            (2.42, LivePreviewLine(settled: "เดี๋ยวผม forward email", tentative: " นัดหมายให้ครับครับครับ")),
+            (2.72, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้", tentative: "ใส่ว่า")),
+            (3.11, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่", tentative: "วนัยคาราชี")),
+            (3.46, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่", tentative: "ไว้ในคาเลนดาร์ด้วย")),
+            (3.83, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน", tentative: " calendar ด้วยนะ")),
+            (4.19, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน calendar ด้วยนะ", tentative: "")),
+        ]
+        model.mode = .dictate
+        model.engineID = "typhoon-turbo-mlx"
+        model.resetHistory()
+        model.phase = .recording
+        var n = 0
+        for _ in 0..<HUDModel.barCount { model.push(level: 0.03) }
+        for frame in 0..<56 {   // 4.46 s at 12.5 frames a second
+            let t = Double(frame) / 12.5
+            for _ in 0..<3 { model.push(level: level(n)); n += 1 }
+            if let line = previews.last(where: { $0.at <= t })?.line { model.preview = LivePreview.tail(line) }
+            try render(RecordingHUDView(model: model).padding(10), size: size,
+                       name: "readme-hud-live-rec-\(String(format: "%02d", frame))", transparent: true)
+        }
+        model.previewText = ""
+        model.phase = .processing
+        for frame in 0..<6 {
+            try render(RecordingHUDView(model: model).padding(10), size: size,
+                       name: "readme-hud-live-proc-\(frame)", transparent: true)
+        }
+
+        model.phase = .notice
+        let undo = HotkeyChord.defaultUndo.displayName
+        model.noticeText = String(localized: "Edited · \(undo) undoes it")
+        model.noticeSymbol = "wand.and.stars"
+        try render(RecordingHUDView(model: model).padding(10), size: size,
+                   name: "readme-hud-notice-edited", transparent: true)
+
+        // The wrong-result preview, filled from a real result: public demo clip
+        // hx206 in the 28 October 2026 benchmark run (0.2.2, Typhoon + Gemma),
+        // shown as 0.2.3 would report it.
+        var details = TranscriptLog.Details(raw: "เก็บเวคเทอร์ไว้ในพายโคน แล้วต่อกับแหล่งเชนทำแร็ก",
+                                            engineID: "typhoon-turbo-mlx", cleanup: true)
+        details.llmRan = true
+        details.gateReason = "suspect-tokens+loan-compound"
+        details.guardrailFlag = "ok"
+        details.sttSeconds = 0.548
+        details.cleanupSeconds = 0.513
+        details.audioSeconds = 4.6
+        let typed = "เก็บ vector ไว้ใน PyTorch แล้วต่อกับแหล่ง chain ทำ rack"
+        let entry = TranscriptLog.Entry(text: typed, details: details)
+        let report = ResultReport.mac(entry: entry, appVersion: "0.2.3", build: "20",
+                                      macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString)
+        let draft = ResultReportDraft(report: report, open: { _ in XCTFail("nothing opens from a render") })
+        draft.meant = "เก็บ vector ไว้ใน Pinecone แล้วต่อกับ LangChain ทำ RAG"
+        try render(ResultReportView(draft: draft, onClose: {}), size: CGSize(width: 540, height: 720),
+                   name: "readme-report-preview")
+        try render(RecentMenuPreview(items: [typed, "migrate database จาก MySQL ไป PostgreSQL แล้วอัปเดต Connection String"]),
+                   size: CGSize(width: 640, height: 200), name: "readme-menu-recent", transparent: true)
+    }
 }
 
 /// The Recent submenu with its Report a Wrong Result submenu open.
 private struct RecentMenuPreview: View {
+    var items = ["ประชุมกับทีม Grafana พรุ่งนี้บ่ายสอง", "ส่งไฟล์ให้หน่อยนะ"]
+
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             menu {
-                item(Text(verbatim: "ประชุมกับทีม Grafana พรุ่งนี้บ่ายสอง"))
-                item(Text(verbatim: "ส่งไฟล์ให้หน่อยนะ"))
+                ForEach(items, id: \.self) { item(Text(verbatim: $0)) }
                 Divider().padding(.vertical, 5)
                 item(Text("Report a Wrong Result"), trailing: "›")
             }
             menu {
-                item(Text(verbatim: "ประชุมกับทีม Grafana พรุ่งนี้บ่ายสอง"))
-                item(Text(verbatim: "ส่งไฟล์ให้หน่อยนะ"))
+                ForEach(items, id: \.self) { item(Text(verbatim: $0)) }
             }
             .padding(.top, 62)
         }
