@@ -232,8 +232,8 @@ enum ScreenContext {
 
     /// Whether to read the screen for a dictation starting now. Only when
     /// opted in, with on-device cleanup (local engines and Groq run the text
-    /// pipeline on this Mac; the OLIV API and the free trial run it on the
-    /// server), outside verbatim apps (`cleanup` is already false there),
+    /// pipeline on this Mac; the OLIV API runs it on the server), outside
+    /// verbatim apps (`cleanup` is already false there),
     /// password managers and OLIV, with Accessibility granted and no secure
     /// input active. Never for a Command mode instruction: what it edits is
     /// the selection, not the words spoken.

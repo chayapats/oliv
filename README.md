@@ -107,7 +107,7 @@ OLIV 0.2.0 removed Python from the app. Text processing and API requests use a s
 | **Dictionary** | Your names, acronyms and jargon guide recognition; add a correction to turn what you say into exact text ("อีเมลของผม" → `me@example.com`). Thai entries also fix near-miss spellings (บางแคร์ → บางแค). Star the words that matter most, import/export CSV, and with the OLIV API it syncs to your other devices. |
 | **Command mode** | Select text, hold a shortcut and say what to change: "ทำให้สุภาพขึ้น" (more polite), "สรุปเป็น bullet", "เขียนเป็นอีเมล". OLIV rewrites it on your Mac and replaces the selection; undo puts the original back. Off by default. |
 | **Speak Thai, type English** | Make your secondary shortcut, or apps you choose, turn Thai dictation into natural English. Names, product names and code terms stay as they are. Off by default. |
-| **Names on screen** | Optional, off by default. When you start dictating, OLIV reads the window you're typing into and spells the names and terms it shows, for that dictation only. Password fields, password managers and verbatim apps are skipped, and your Dictionary always wins. Works with on-device text processing, not yet with the OLIV API engine or the free trial. |
+| **Names on screen** | Optional, off by default. When you start dictating, OLIV reads the window you're typing into and spells the names and terms it shows, for that dictation only. Password fields, password managers and verbatim apps are skipped, and your Dictionary always wins. Works with on-device text processing, not yet with the OLIV API engine. |
 | **Live preview** | Your words appear in the recording pill while you hold the key, so you know early if OLIV misheard. On-device engines only; the pasted text still comes from the full pass after you let go. You can turn it off in Settings › General. |
 | **Verbatim apps** | Paste the raw transcript, without cleanup, in apps you choose. |
 | **Audio** | Pick any microphone, cancel speaker echo, and lower other audio while you talk. Bluetooth headphones keep full playback quality. |
@@ -124,8 +124,6 @@ OLIV 0.2.0 removed Python from the app. Text processing and API requests use a s
 4. On first run, OLIV downloads its models from Hugging Face, about **5 GB** once:
    - Speech: [`chayapats/typhoon-whisper-turbo-mlx`](https://huggingface.co/chayapats/typhoon-whisper-turbo-mlx), about 1.5 GB (an MLX conversion of SCB 10X's Typhoon)
    - Cleanup: [`mlx-community/gemma-4-e2b-it-4bit`](https://huggingface.co/mlx-community/gemma-4-e2b-it-4bit), about 3.3 GB
-
-   Don't want to wait? In Setup, **Try it now through the OLIV server** starts a free trial: until the download finishes, your recordings are sent to the OLIV server for transcription (your Dictionary isn't). When the models are ready, OLIV switches back to your Mac and tells you. It's off unless you choose it, and only builds that come with a server (like the DMG above) offer it.
 5. Hold **Right ⌥ Option**, speak, and let go.
 
 **Requirements:** an Apple Silicon Mac (M1 or newer) with macOS 14 Sonoma or later. The OLIV API engine needs an internet connection and an API key instead of local models.
@@ -190,7 +188,7 @@ Your audio goes to Groq while this engine is selected. If Groq fails, OLIV retri
 ## Privacy
 
 - With the default on-device engines, audio is processed on your Mac and is never uploaded.
-- Cloud engines are off until you enable one, add a key and select it. The one shortcut is the free trial you can choose while the models first download; it's labelled Cloud and ends by itself when they're ready.
+- Cloud engines are off until you enable one, add a key and select it.
 - Recent dictations are kept in memory only and are cleared when you quit.
 - **Names on screen** (off by default) reads the focused window's text through Accessibility when you start dictating. The text is used for that one dictation, kept in memory only, never saved or logged, and never leaves your Mac, even with a cloud engine.
 - **Copy Diagnostics** creates a plain-text support report that never includes transcripts or API keys.

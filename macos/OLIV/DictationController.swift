@@ -61,18 +61,6 @@ final class DictationController {
     /// STT engine id handed to the sidecar (its DEFAULT_ENGINE).
     var sttEngine: String = SidecarClient.defaultEngine
     var olivAPIConfiguration: OLIVAPIConfiguration?
-    /// The free trial's server and key while it is on (CloudTrial), else nil.
-    /// The coordinator sets `sttEngine` to `CloudTrial.engineID` meanwhile.
-    var trialConfiguration: OLIVAPIConfiguration?
-    /// When the trial key expires. Checked again at release: time passing
-    /// alone doesn't reconcile the trial, and an utterance must never be
-    /// uploaded with a key that has run out.
-    var trialExpiresAt: Date?
-    /// The clock for that check (tests inject one).
-    var now: () -> Date = Date.init
-    /// A trial dictation got 401, or the key expired before release: the
-    /// trial key no longer works.
-    var onTrialKeyRejected: (() -> Void)?
     private var recordingEngine: String?
 
     /// Cleanup global on/off (menu/Settings default on). The Wave-2 per-app
@@ -550,14 +538,6 @@ final class DictationController {
         }
     }
 
-    /// The on-device models just finished downloading and dictation is back on
-    /// this Mac (the free trial handed over): load them now, so the first
-    /// local dictation doesn't wait. The launch warm had nothing to load.
-    func warmAfterDownload() {
-        didWarmSidecar = false
-        warmSidecarIfNeeded()
-    }
-
     /// Tear down the tap. The monitor's stop() fires a balancing release if a
     /// hold was active; guard against that leaving a stuck state by resetting to
     /// idle here.
@@ -739,22 +719,10 @@ final class DictationController {
         let appState = self.appState
         // Freeze the engine at press, so changing settings during a hold cannot
         // route a 10-minute local recording into the 2-minute remote provider.
-        // An expired trial key counts as no trial: nothing is uploaded with it.
-        let trialConfiguration = Self.usableTrial(self.trialConfiguration, expiresAt: trialExpiresAt, now: now())
-        let trialExpired = self.trialConfiguration != nil && trialConfiguration == nil
-        let engine = Self.releaseEngine(recorded: recordingEngine ?? self.sttEngine, current: sttEngine,
-                                        trialAvailable: trialConfiguration != nil)
+        let engine = recordingEngine ?? self.sttEngine
         recordingEngine = nil
-        let provider = Self.provider(engine: engine, sidecar: sidecar, apiConfiguration: olivAPIConfiguration,
-                                     trialConfiguration: trialConfiguration)
-        if trialExpired {
-            // End the trial now, as a 401 would, so the next press isn't
-            // routed to it either. Engine and provider are already frozen.
-            self.trialConfiguration = nil
-            onTrialKeyRejected?()
-        }
+        let provider = Self.provider(engine: engine, sidecar: sidecar, apiConfiguration: olivAPIConfiguration)
         let captureSeconds = Self.captureSeconds(for: engine)
-        let trial = engine == CloudTrial.engineID
         let screenCapture = self.screenCapture
         self.screenCapture = nil
         // Resolve cleanup ONCE, here at release (main actor), against the app the
@@ -823,7 +791,6 @@ final class DictationController {
             // Kept with the history entry for "Report a Wrong Result…".
             var details: TranscriptLog.Details?
             var failureNotice: String?
-            var trialKeyRejected = false
             var dictionaryRevision: Int?
             // Command mode reads the selection now, before transcribing, while
             // it is certainly still there; a refusal ends the utterance early.
@@ -889,23 +856,13 @@ final class DictationController {
                         outcome = text.isEmpty ? .nothingToDo : DictationController.paste(text, with: injector)
                     }
                 } catch {
-                    if trial {
-                        failureNotice = CloudTrial.notice(for: error)
-                        trialKeyRejected = CloudTrial.rejectsKey(error)
-                    } else {
-                        failureNotice = (error as? OLIVAPIError)?.errorDescription
-                    }
+                    failureNotice = (error as? OLIVAPIError)?.errorDescription
                     outcome = .transcribeFailed
                 }
             } else if engine == OLIVAPIClient.engineID {
                 // Opt-in/key can be cleared during recording. Never silently
                 // upload with an old key or switch this utterance to a sidecar.
                 failureNotice = String(localized: "OLIV API is disabled or incomplete — check Settings")
-                outcome = .transcribeFailed
-            } else if trial {
-                // The trial ended during the hold and no on-device engine took
-                // over (see releaseEngine): nothing is uploaded.
-                failureNotice = String(localized: "The free trial is off — nothing was sent")
                 outcome = .transcribeFailed
             } else if let transcriber = transcriber {
                 // W3-T2 fallback seam (tests / no sidecar): nil is "no-op", not a
@@ -930,13 +887,11 @@ final class DictationController {
             let frozenPastedText = pastedText
             let frozenDetails = details
             let frozenFailureNotice = failureNotice
-            let frozenTrialKeyRejected = trialKeyRejected
             let frozenRevision = dictionaryRevision
             let frozenVoiceNotice = voiceResult?.notice
             let controller = self
             await MainActor.run {
                 controller?.dictionarySync?.noteServerRevision(frozenRevision)
-                if frozenTrialKeyRejected { controller?.onTrialKeyRejected?() }
                 guard controller?.warmingGeneration == generation else { return }
                 controller?.processingTask = nil
                 appState.status = .idle
@@ -1064,45 +1019,17 @@ final class DictationController {
 
     /// Engines that send audio to an OLIV server instead of the sidecar.
     nonisolated static func isRemote(_ engine: String) -> Bool {
-        engine == OLIVAPIClient.engineID || engine == CloudTrial.engineID
+        engine == OLIVAPIClient.engineID
     }
 
     nonisolated static func captureSeconds(for engine: String) -> TimeInterval {
         isRemote(engine) ? OLIVAPIClient.maxCaptureSeconds : AudioCapture.maxCaptureSeconds
     }
 
-    /// The engine a released utterance goes to: the one frozen at press, except
-    /// when that was the free trial and the trial ended during the hold (models
-    /// ready, or stopped). Then an on-device selection takes it; anything else
-    /// keeps the trial id, which has no provider, so nothing is uploaded.
-    nonisolated static func releaseEngine(recorded: String, current: String, trialAvailable: Bool) -> String {
-        guard recorded == CloudTrial.engineID, !trialAvailable, CloudTrial.isLocal(current) else {
-            return recorded
-        }
-        return current
-    }
-
-    /// Seconds before its expiry that a trial key stops being used, so an
-    /// upload doesn't start just as the key runs out.
-    nonisolated static let trialExpiryMargin: TimeInterval = 10
-
-    /// The trial's configuration if its key is still good at `now`, else nil.
-    nonisolated static func usableTrial(_ configuration: OLIVAPIConfiguration?, expiresAt: Date?,
-                                        now: Date) -> OLIVAPIConfiguration? {
-        guard let configuration, let expiresAt,
-              expiresAt.timeIntervalSince(now) > trialExpiryMargin else { return nil }
-        return configuration
-    }
-
     nonisolated static func provider(engine: String, sidecar: SidecarClient?,
-                                     apiConfiguration: OLIVAPIConfiguration?,
-                                     trialConfiguration: OLIVAPIConfiguration? = nil) -> DictationProviding? {
+                                     apiConfiguration: OLIVAPIConfiguration?) -> DictationProviding? {
         if engine == OLIVAPIClient.engineID {
             return apiConfiguration.map { OLIVAPIClient(configuration: $0) }
-        }
-        // Only ever the trial's own key: never the user's OLIV API key.
-        if engine == CloudTrial.engineID {
-            return trialConfiguration.map { CloudTrialProvider(configuration: $0) }
         }
         return sidecar.map { SidecarDictationProvider(client: $0, engine: engine) }
     }
@@ -1110,19 +1037,17 @@ final class DictationController {
     /// Dictionary routing, frozen at release: local engines get the entries;
     /// the OLIV API applies its own synced copy, and only a server without
     /// dictionary sync (or one not confirmed yet) gets derived vocabulary /
-    /// replacements instead. The free trial gets none of it: the user agreed
-    /// to send audio, and the trial key's server profile isn't theirs.
+    /// replacements instead.
     nonisolated static func dictationOptions(
         engine: String, cleanup: Bool, removeFillers: Bool,
         entries: [DictionaryEntry], legacySnippets: [String: String],
         serverAppliesDictionary: Bool, formatCommands: Bool, thaiFormat: Bool
     ) -> DictationOptions {
         let remote = isRemote(engine)
-        let trial = engine == CloudTrial.engineID
-        let deriveForServer = engine == OLIVAPIClient.engineID && !serverAppliesDictionary
-        // Snippets kept from 0.2.0 apply on every engine but the trial, after
-        // the dictionary (a dictionary correction wins the same phrase).
-        let replacements = trial ? [:] : (deriveForServer ? DictionaryEntry.replacements(from: entries) : [:])
+        let deriveForServer = remote && !serverAppliesDictionary
+        // Snippets kept from 0.2.0 apply on every engine, after the
+        // dictionary (a dictionary correction wins the same phrase).
+        let replacements = (deriveForServer ? DictionaryEntry.replacements(from: entries) : [:])
             .merging(legacySnippets) { dictionary, _ in dictionary }
         return DictationOptions(
             cleanup: cleanup, removeFillers: removeFillers,

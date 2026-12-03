@@ -17,11 +17,6 @@ final class LocalizedMessagesTests: XCTestCase {
         let message = OLIVAPIError.cooldown(huge).errorDescription ?? ""
         XCTAssertTrue(message.hasPrefix("API cooldown — wait 999") && message.hasSuffix("999 seconds."), message)
         XCTAssertNotNil(OLIVAPIError.cooldown(.infinity).errorDescription)
-        // The free trial's own cooldown notice goes through the same clamp.
-        let trial = CloudTrial.notice(for: OLIVAPIError.cooldown(huge)) ?? ""
-        XCTAssertTrue(trial.hasPrefix("Free-trial limit — wait 999"), trial)
-        XCTAssertEqual(CloudTrial.notice(for: OLIVAPIError.cooldown(41.2)),
-                       "Free-trial limit — wait 42 s, or for the download")
     }
 
     func testMenuLineNamesTheEngine() {
@@ -43,11 +38,11 @@ final class LocalizedMessagesTests: XCTestCase {
         // The GitHub issue is read by maintainers: its engine field is English
         // on a Thai Mac too, while the menu's label has Thai.
         let th = Locale(identifier: "th")
-        XCTAssertEqual(String(localized: LocalizedStringResource("Cloud · OLIV free trial", locale: th, bundle: .main)),
-                       "คลาวด์ · ทดลองใช้ OLIV ฟรี")
-        XCTAssertEqual(ResultReport.engineLabel(CloudTrial.engineID), "Cloud · OLIV free trial (oliv-trial)")
+        XCTAssertEqual(String(localized: LocalizedStringResource("Cloud · OLIV API", locale: th, bundle: .main)),
+                       "คลาวด์ · OLIV API")
+        XCTAssertEqual(ResultReport.engineLabel(OLIVAPIClient.engineID), "Cloud · OLIV API (\(OLIVAPIClient.engineID))")
         XCTAssertEqual(ResultReport.engineLabel("typhoon-turbo-mlx"), "On-device · Typhoon (typhoon-turbo-mlx)")
-        for execution in [DictationExecution.onDevice("Typhoon"), .olivAPI, .olivTrial, .groq, .unknown] {
+        for execution in [DictationExecution.onDevice("Typhoon"), .olivAPI, .groq, .unknown] {
             // Same words as the label in English, which the tests run in.
             XCTAssertEqual(execution.reportLabel, execution.label)
         }

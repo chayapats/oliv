@@ -818,7 +818,7 @@ mod tests {
         // No helper is configured: any attempt to transcribe would fail with a
         // different error than the policy refusal.
         let inference = Inference::default();
-        for engine in ["groq-large-v3", "oliv-api", "oliv-trial", "unknown"] {
+        for engine in ["groq-large-v3", "oliv-api", "unknown"] {
             let request = json!({"cmd":"preview","engine":engine,"preview_seq":1,
                 "pcm_b64":pcm_b64(&[0.1; 16_000])});
             assert_eq!(

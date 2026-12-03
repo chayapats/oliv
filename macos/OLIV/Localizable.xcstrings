@@ -57,16 +57,6 @@
         }
       }
     },
-    "A free trial: a short-lived key with a small daily limit, kept in Keychain. Your Dictionary isn’t sent or synced." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "เป็นการทดลองใช้ฟรีด้วย key ชั่วคราวที่ใช้ได้วันละไม่กี่ครั้ง เก็บไว้ในพวงกุญแจ พจนานุกรมของคุณจะไม่ถูกส่งหรือซิงก์"
-          }
-        }
-      }
-    },
     "A little history, only for this session." : {
       "localizations" : {
         "th" : {
@@ -778,16 +768,6 @@
         }
       }
     },
-    "Cloud · Dictating through the OLIV server" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "คลาวด์ · พิมพ์ด้วยเสียงผ่านเซิร์ฟเวอร์ OLIV"
-          }
-        }
-      }
-    },
     "Cloud · Groq" : {
       "localizations" : {
         "th" : {
@@ -804,16 +784,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "คลาวด์ · OLIV API"
-          }
-        }
-      }
-    },
-    "Cloud · OLIV free trial" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "คลาวด์ · ทดลองใช้ OLIV ฟรี"
           }
         }
       }
@@ -1028,16 +998,6 @@
         }
       }
     },
-    "Couldn’t reach the OLIV server. Wait for the download to finish, or try again." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ติดต่อเซิร์ฟเวอร์ OLIV ไม่ได้ รอให้ดาวน์โหลดเสร็จ หรือลองอีกครั้ง"
-          }
-        }
-      }
-    },
     "Couldn’t reach the on-device model — your text is unchanged" : {
       "localizations" : {
         "th" : {
@@ -1135,16 +1095,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "คัดลอกข้อมูลวินิจฉัยแล้ว"
-          }
-        }
-      }
-    },
-    "Dictate now, while the models download" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "พิมพ์ด้วยเสียงได้เลย ระหว่างรอโมเดลดาวน์โหลด"
           }
         }
       }
@@ -1295,16 +1245,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ดาวน์โหลดโมเดลที่เลือก"
-          }
-        }
-      }
-    },
-    "Download stopped — the OLIV server trial is off" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ดาวน์โหลดหยุดแล้ว จึงปิดการทดลองใช้ฟรี"
           }
         }
       }
@@ -1706,66 +1646,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "พบในข้อความล่าสุด หลังจากคุณเพิ่มคำนี้"
-          }
-        }
-      }
-    },
-    "Free trial ended — wait for the download to finish" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ทดลองใช้ฟรีหมดแล้ว รอให้ดาวน์โหลดเสร็จก่อน"
-          }
-        }
-      }
-    },
-    "Free trial until %@." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ทดลองใช้ฟรีถึง %@"
-          }
-        }
-      }
-    },
-    "Free trial: audio is sent to the OLIV server until the on-device models finish downloading." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ทดลองใช้ฟรี: เสียงจะถูกส่งไปที่เซิร์ฟเวอร์ OLIV จนกว่าโมเดลในเครื่องจะดาวน์โหลดเสร็จ"
-          }
-        }
-      }
-    },
-    "Free trials from this network are used up for today. Wait for the download to finish, or try again tomorrow." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "เครือข่ายนี้ใช้สิทธิ์ทดลองใช้ฟรีของวันนี้ครบแล้ว รอให้ดาวน์โหลดเสร็จ หรือลองใหม่พรุ่งนี้"
-          }
-        }
-      }
-    },
-    "Free-trial limit reached — wait, or let the download finish" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ครบโควตาทดลองใช้ รอสักพัก หรือรอให้ดาวน์โหลดเสร็จ"
-          }
-        }
-      }
-    },
-    "Free-trial limit — wait %lld s, or for the download" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ครบโควตาทดลองใช้ รออีก %lld วินาที หรือรอดาวน์โหลดเสร็จ"
           }
         }
       }
@@ -2372,16 +2252,6 @@
         }
       }
     },
-    "Models ready — dictating on this Mac again" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "โมเดลพร้อมแล้ว กลับมาใช้ Mac เครื่องนี้"
-          }
-        }
-      }
-    },
     "More formal" : {
       "localizations" : {
         "th" : {
@@ -2941,16 +2811,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ดาวน์โหลดโมเดลหลักใหม่"
-          }
-        }
-      }
-    },
-    "Ready: dictating through the OLIV server until the download finishes" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "พร้อมแล้ว: พิมพ์ด้วยเสียงผ่านเซิร์ฟเวอร์ OLIV จนกว่าดาวน์โหลดจะเสร็จ"
           }
         }
       }
@@ -3536,32 +3396,12 @@
         }
       }
     },
-    "Starting the free trial…" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "กำลังเริ่มทดลองใช้ฟรี…"
-          }
-        }
-      }
-    },
     "Step %lld" : {
       "localizations" : {
         "th" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ขั้นตอนที่ %lld"
-          }
-        }
-      }
-    },
-    "Stop using the OLIV server" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "เลิกใช้เซิร์ฟเวอร์ OLIV"
           }
         }
       }
@@ -3847,16 +3687,6 @@
         }
       }
     },
-    "The OLIV server refused the trial — wait for the download" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "เซิร์ฟเวอร์ OLIV ไม่รับการทดลองใช้ รอให้ดาวน์โหลดเสร็จ"
-          }
-        }
-      }
-    },
     "The built-in mic leaves Bluetooth playback at full quality. You can still use AirPods to listen." : {
       "localizations" : {
         "th" : {
@@ -3873,66 +3703,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "เอนจินไทย–อังกฤษที่ใช้เป็นค่าเริ่มต้น และโมเดลเกลาข้อความ"
-          }
-        }
-      }
-    },
-    "The download stopped, so OLIV stopped using the server. Start it again to continue the trial." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ดาวน์โหลดหยุดไป OLIV จึงเลิกใช้เซิร์ฟเวอร์ เริ่มดาวน์โหลดอีกครั้งเพื่อทดลองใช้ต่อ"
-          }
-        }
-      }
-    },
-    "The free trial couldn’t start. Wait for the download to finish." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "เริ่มทดลองใช้ฟรีไม่สำเร็จ รอให้ดาวน์โหลดเสร็จ"
-          }
-        }
-      }
-    },
-    "The free trial is closed right now. Wait for the download to finish." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ตอนนี้ปิดรับทดลองใช้ฟรีอยู่ รอให้ดาวน์โหลดเสร็จ"
-          }
-        }
-      }
-    },
-    "The free trial is full right now. Wait for the download to finish, or try again later." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ตอนนี้ที่นั่งทดลองใช้ฟรีเต็มแล้ว รอให้ดาวน์โหลดเสร็จ หรือลองใหม่ภายหลัง"
-          }
-        }
-      }
-    },
-    "The free trial is off — nothing was sent" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ปิดการทดลองใช้ฟรีแล้ว ไม่ได้ส่งอะไรออกไป"
-          }
-        }
-      }
-    },
-    "The free trial isn’t available right now. Wait for the download to finish, or try again later." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ตอนนี้ยังทดลองใช้ฟรีไม่ได้ รอให้ดาวน์โหลดเสร็จ หรือลองใหม่ภายหลัง"
           }
         }
       }
@@ -4067,16 +3837,6 @@
         }
       }
     },
-    "Today’s free trials are all taken. Wait for the download to finish, or try again tomorrow." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "สิทธิ์ทดลองใช้ฟรีของวันนี้หมดแล้ว รอให้ดาวน์โหลดเสร็จ หรือลองใหม่พรุ่งนี้"
-          }
-        }
-      }
-    },
     "Too many rows — the limit is %lld per import." : {
       "localizations" : {
         "th" : {
@@ -4143,16 +3903,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ลองค้นหาด้วยคำอื่น"
-          }
-        }
-      }
-    },
-    "Try it now through the OLIV server" : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ลองใช้เลยผ่านเซิร์ฟเวอร์ OLIV"
           }
         }
       }
@@ -4243,26 +3993,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "เลิกติดดาว %@"
-          }
-        }
-      }
-    },
-    "Until the download finishes, OLIV can send your recordings to the OLIV server for transcription. Nothing leaves this Mac unless you turn this on. When the models are ready, OLIV switches back to this Mac and tells you." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ระหว่างที่ดาวน์โหลดยังไม่เสร็จ OLIV ส่งเสียงที่คุณอัดไปถอดเสียงที่เซิร์ฟเวอร์ OLIV ได้ ถ้าคุณไม่เปิดใช้ ก็จะไม่มีอะไรออกจาก Mac เครื่องนี้ เมื่อโมเดลพร้อม OLIV จะกลับมาใช้ Mac เครื่องนี้และบอกให้คุณรู้"
-          }
-        }
-      }
-    },
-    "Up to %lld dictations a minute and %lld a day." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ใช้ได้สูงสุดนาทีละ %lld ครั้ง และวันละ %lld ครั้ง"
           }
         }
       }
@@ -4597,32 +4327,12 @@
         }
       }
     },
-    "Your free trial has ended. OLIV dictates on this Mac once the download finishes." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ทดลองใช้ฟรีหมดแล้ว OLIV จะพิมพ์ด้วยเสียงบน Mac เครื่องนี้เมื่อดาวน์โหลดเสร็จ"
-          }
-        }
-      }
-    },
     "Your recent dictation had “%@”. OLIV can type “%@” whenever it hears that." : {
       "localizations" : {
         "th" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ข้อความล่าสุดของคุณมี “%1$@” ให้ OLIV พิมพ์เป็น “%2$@” ทุกครั้งที่ได้ยินคำนี้ได้"
-          }
-        }
-      }
-    },
-    "Your recordings go to the OLIV server until the download finishes. Then OLIV switches back to this Mac on its own." : {
-      "localizations" : {
-        "th" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "เสียงที่คุณอัดจะไปที่เซิร์ฟเวอร์ OLIV จนกว่าดาวน์โหลดจะเสร็จ แล้ว OLIV จะกลับมาใช้ Mac เครื่องนี้เอง"
           }
         }
       }

@@ -155,7 +155,7 @@ final class LivePreviewEligibilityTests: XCTestCase {
         for engine in OLIVSettings.Engine.local {
             XCTAssertTrue(LivePreview.isEligible(engine: engine.id), engine.id)
         }
-        for engine in [SidecarClient.cloudEngine, OLIVAPIClient.engineID, "oliv-trial", "", "future-cloud"] {
+        for engine in [SidecarClient.cloudEngine, OLIVAPIClient.engineID, "", "future-cloud"] {
             XCTAssertFalse(LivePreview.isEligible(engine: engine), engine)
         }
     }
@@ -514,7 +514,7 @@ final class LivePreviewControllerTests: XCTestCase {
 
     func testCloudEnginesAndTheOffSwitchNeverPreview() async {
         for (engine, enabled, hud) in [(OLIVAPIClient.engineID, true, true), (SidecarClient.cloudEngine, true, true),
-                                       ("oliv-trial", true, true), (SidecarClient.defaultEngine, false, true),
+                                       (SidecarClient.defaultEngine, false, true),
                                        (SidecarClient.defaultEngine, true, false)] {
             let (controller, _, pasteboard) = makeController(engine: engine) { _ in }
             controller.livePreview = enabled

@@ -53,8 +53,7 @@ final class OLIVAPILoopbackTests: XCTestCase {
     }
 }
 
-/// Shared with the free-trial tests (CloudTrialTests).
-final class LoopbackAPIServer {
+private final class LoopbackAPIServer {
     private let process = Process()
     let url: String
     private let exited = DispatchSemaphore(value: 0)

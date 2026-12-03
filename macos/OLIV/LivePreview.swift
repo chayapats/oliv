@@ -14,8 +14,8 @@
 //   • LivePreviewGovernor paces previews to the Mac: the gap between them grows
 //     with what each one costs, and previews turn off until the next launch
 //     when they can't keep up or when a cancelled one held up a release;
-//   • on-device engines only: Groq, the OLIV API and the free trial never
-//     preview (they would upload audio).
+//   • on-device engines only: Groq and the OLIV API never preview (they would
+//     upload audio).
 
 import Foundation
 
@@ -29,7 +29,7 @@ enum LivePreview {
     static let maxCharacters = 72
 
     /// Allowlist: the on-device MLX engines. Anything else — Groq, the OLIV
-    /// API, the free trial, an engine added later — never previews.
+    /// API, an engine added later — never previews.
     static func isEligible(engine: String) -> Bool {
         OLIVSettings.Engine.local.contains { $0.id == engine }
     }

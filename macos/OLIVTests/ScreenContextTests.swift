@@ -339,7 +339,6 @@ final class ScreenContextTests: XCTestCase {
         XCTAssertTrue(allowed(engine: "groq-large-v3"), "Groq: the text pipeline still runs on this Mac")
         XCTAssertFalse(allowed(enabled: false), "opt-in")
         XCTAssertFalse(allowed(engine: OLIVAPIClient.engineID), "the server runs cleanup: never read the screen")
-        XCTAssertFalse(allowed(engine: CloudTrial.engineID), "the free trial: the server runs cleanup too")
         XCTAssertTrue(allowed(mode: .translate), "names spoken in Thai to translate")
         XCTAssertFalse(allowed(mode: .command), "a Command mode instruction edits the selection")
         XCTAssertFalse(allowed(cleanup: false), "cleanup off or a verbatim app")

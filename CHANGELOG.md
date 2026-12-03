@@ -6,13 +6,6 @@ the matching `## [X.Y.Z]` section (falling back to `## [Unreleased]`) into the
 Sparkle appcast's release notes, so keep entries short and end-user readable.
 
 ## [Unreleased]
-- **Dictate while the models download.** On a new Mac, OLIV no longer has to
-  sit idle through the 5 GB download: in Setup, **Try it now through the OLIV
-  server** starts a free trial that sends your recordings to the OLIV server
-  until the models are ready. It's off unless you choose it, shows as Cloud in
-  the menu, the recording pill and Settings, never sends your Dictionary, and
-  switches back to your Mac by itself (it tells you when). If the download
-  stops, the trial stops too.
 - **Report a wrong result.** On the Mac, choose **Recent… ▸ Report a Wrong
   Result**; on iPhone, use the button under a result or in History. You see
   and edit the report first, then it opens as a prefilled GitHub issue in your
@@ -56,8 +49,7 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   Dictionary always wins. On a public Thai benchmark, names shown on screen
   were recognized 57% of the time instead of 43%, and a screen full of
   unrelated names changed about 1 in 2,000 dictations for the worse. Works with
-  on-device text processing, not yet with the OLIV API engine or the free
-  trial.
+  on-device text processing, not yet with the OLIV API engine.
 - **See your words while you speak.** While you hold the key, the recording
   indicator shows what OLIV has heard so far, updated a few times a second, so
   you know early if it misheard. Words that have stopped changing are solid and
