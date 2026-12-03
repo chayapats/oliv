@@ -288,13 +288,21 @@ final class AppModel {
             connectionMessage = String(localized: "Settings saved.")
             message = nil
             scheduleDictionarySync(after: 0)
-            // First run: connected, so setup goes on with its remaining steps.
-            if settings.finishedSetup == false { isInSetup = true }
+            // First run: setup goes on with its remaining steps once the server
+            // accepts the key. A mistyped address or key is corrected here first.
+            if settings.finishedSetup == false {
+                Task { await continueSetupIfConnected() }
+            }
         } catch { message = safeDescription(error) }
     }
 
+    private func continueSetupIfConnected() async {
+        guard await checkConnection(), settings.finishedSetup == false else { return }
+        isInSetup = true
+    }
+
     /// First-run setup leaves for Settings to enter the server and its key.
-    /// Setup stays unfinished: it reopens once the connection is saved, and
+    /// Setup stays unfinished: it reopens once a saved connection works, and
     /// on the next launch.
     func connectFromSetup() {
         selectedTab = 2
@@ -326,8 +334,10 @@ final class AppModel {
         } catch {}
     }
 
-    func checkConnection() async {
-        guard !isCheckingConnection else { return }
+    /// True when the server answered and accepted the saved key.
+    @discardableResult
+    func checkConnection() async -> Bool {
+        guard !isCheckingConnection else { return false }
         isCheckingConnection = true
         defer { isCheckingConnection = false }
         do {
@@ -340,20 +350,25 @@ final class AppModel {
             let health = try await client.health()
             guard health.ok else {
                 connectionMessage = String(localized: "The server answered but isn't ready. Try again in a moment.")
-                return
+                return false
             }
             guard isConfigured else {
                 connectionMessage = String(localized: "Server found. Save your settings to check your API key.")
-                return
+                return false
             }
             do {
                 try await clientFactory(try configuration()).verifyKey()
                 connectionMessage = String(localized: "Connected. Your API key works.")
+                return true
             } catch OlivError.forbidden(reason: .missingScope) {
                 // The server knew the key, so only this permission is missing.
                 connectionMessage = String(localized: "Connected, but this API key can't dictate. Ask the administrator to add the dictate scope.")
+                return false
             }
-        } catch { connectionMessage = safeDescription(error) }
+        } catch {
+            connectionMessage = safeDescription(error)
+            return false
+        }
     }
 
     func toggleRecording() async {

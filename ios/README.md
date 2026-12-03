@@ -38,7 +38,7 @@ On this development Mac, Xcode-beta.app supplies the working iOS 27 SDK and runs
 
 First launch walks through everything, and each step checks itself:
 
-1. **I have an API key** opens Settings for your OLIV server's address and its key. Saving a working connection brings setup back for the remaining steps.
+1. **I have an API key** opens Settings for your OLIV server's address and its key. Once a saved connection is accepted by the server, setup comes back for the remaining steps.
 2. **Allow microphone**, with a button to iPhone Settings if it was refused, and **Skip for now** to finish setup without it.
 3. **Try it now** records and shows a first result, before any keyboard setup.
 4. **Use it in every app** opens OLIV's page in iPhone Settings, then confirms OLIV's keyboard is live in a practice field.

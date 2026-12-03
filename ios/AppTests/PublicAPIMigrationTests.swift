@@ -279,13 +279,19 @@ final class FirstRunSetupTests: XCTestCase {
         return (model, directory)
     }
 
-    /// First-run setup leaves for Settings; saving a working connection there
-    /// brings it back for its remaining steps.
-    private func connectFromSetup(_ model: AppModel) {
+    /// First-run setup leaves for Settings; saving a connection the server
+    /// accepts brings it back for its remaining steps.
+    private func connectFromSetup(_ model: AppModel) async {
         model.connectFromSetup()
         model.settings.serverURL = "https://own.example.com"
         model.tokenInput = "my-own-key"
         model.saveSettings()
+        await settle { model.isInSetup }
+    }
+
+    /// The server check after a save runs on its own task.
+    private func settle(_ done: () -> Bool) async {
+        for _ in 0..<300 where !done() { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     func testReopeningContinuesSetupAfterConnecting() async throws {
@@ -298,13 +304,39 @@ final class FirstRunSetupTests: XCTestCase {
                      clientFactory: { _ in PublicAPITestService() })
         }
         let first = open()
-        connectFromSetup(first)
+        await connectFromSetup(first)
         XCTAssertTrue(first.isConfigured)
+        XCTAssertTrue(first.isInSetup)
         let reopened = open()
         XCTAssertTrue(reopened.isConfigured)
         XCTAssertTrue(reopened.isInSetup)
         reopened.finishSetup()
         XCTAssertFalse(open().isInSetup)
+    }
+
+    /// A mistyped address or key passes the local checks. Setup must not cover
+    /// Settings then: the first recording would fail with no way back.
+    func testAConnectionTheServerRefusesStaysInSettings() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = TestServerAnswer()
+        let model = AppModel(directory: directory, credentials: MemoryCredentialStore(token: nil),
+                             capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
+                             clientFactory: { _ in PublicAPITestService(mode: server.acceptsKey ? .success : .wrongKey) })
+        model.connectFromSetup()
+        model.settings.serverURL = "https://own.example.com"
+        model.tokenInput = "mistyped-key"
+        model.saveSettings()
+        await settle { model.connectionMessage != "Settings saved." && !model.isCheckingConnection }
+        XCTAssertFalse(model.isInSetup, "Settings must stay open to correct the key")
+        XCTAssertNotEqual(model.connectionMessage, "Connected. Your API key works.")
+        XCTAssertEqual(model.settings.finishedSetup, false)
+
+        server.acceptsKey = true
+        model.tokenInput = "my-own-key"
+        model.saveSettings()
+        await settle { model.isInSetup }
+        XCTAssertTrue(model.isInSetup)
     }
 
     func testLeavingSetupToConnectKeepsItUnfinished() async throws {
@@ -398,7 +430,7 @@ final class FirstRunSetupTests: XCTestCase {
         let (model, directory) = makeModel()
         defer { try? FileManager.default.removeItem(at: directory) }
         XCTAssertTrue(model.isInSetup)
-        connectFromSetup(model)
+        await connectFromSetup(model)
         XCTAssertTrue(model.isConfigured)
         XCTAssertTrue(model.isInSetup)
         model.finishSetup()
@@ -410,8 +442,13 @@ final class FirstRunSetupTests: XCTestCase {
     }
 }
 
+/// What the test server says to a key, changed between saves.
+private final class TestServerAnswer: @unchecked Sendable {
+    var acceptsKey = false
+}
+
 private actor PublicAPITestService: OlivServing {
-    enum Mode: Sendable { case success, dictationRateLimit(Date), cleanupRateLimit(Date) }
+    enum Mode: Sendable { case success, wrongKey, dictationRateLimit(Date), cleanupRateLimit(Date) }
     struct Counts: Sendable { let health: Int; let dictate: Int; let clean: Int }
     let mode: Mode
     private var healthCalls = 0
@@ -420,7 +457,9 @@ private actor PublicAPITestService: OlivServing {
 
     init(mode: Mode = .success) { self.mode = mode }
     func counts() -> Counts { Counts(health: healthCalls, dictate: dictateCalls, clean: cleanCalls) }
-    func verifyKey() async throws {}
+    func verifyKey() async throws {
+        if case .wrongKey = mode { throw OlivError.unauthorized }
+    }
     func health() async throws -> ServerHealth {
         healthCalls += 1
         return try JSONDecoder().decode(ServerHealth.self, from: Data(#"{"ok":true}"#.utf8))
