@@ -16,8 +16,8 @@ prompt, visits iPhone Settings and comes back to check it.
 
 Archiving, uploading and submitting stay manual, on the maintainer's Mac:
 
-1. **Work in the main checkout, on an up-to-date `main`.** The server that
-   **Start free trial** asks is baked in from `OLIV_DEFAULT_API_URL` in the
+1. **Work in the main checkout, on an up-to-date `main`.** The server address
+   prefilled in Settings is baked in from `OLIV_DEFAULT_API_URL` in the
    gitignored `release.local.env` at the monorepo root, which only the main
    checkout has. An archive from a worktree or a fresh clone has no default
    server, so testers would see only **I have an API key**.
@@ -25,7 +25,7 @@ Archiving, uploading and submitting stay manual, on the maintainer's Mac:
    be higher than any build already uploaded. Raise it in a commit if needed;
    the script reads it from there.
 3. **Check the server.** The [uptime check](../../server/README.md#uptime-check)
-   should be passing: reviewers and testers start with the free trial.
+   should be passing: reviewers and testers connect to that server.
 4. **Run the tests** from `ios/`:
    `DEVELOPER_DIR=/Applications/Xcode-27.app/Contents/Developer Scripts/test.sh`.
 5. **Archive, export and upload** from `ios/`:
@@ -43,8 +43,7 @@ Archiving, uploading and submitting stay manual, on the maintainer's Mac:
 6. **Submit in App Store Connect** (OLIV Dictation ▸ TestFlight), once Apple
    has processed the build: add it to the external **OLIV Beta** group, check
    Test Information (What to Test, the beta description, review notes), and
-   submit it for Beta App Review. The reviewers need a way in: Start free trial
-   with sign-ups open on the server, or a reviewer key in the review
+   submit it for Beta App Review. The reviewers need a way in: a reviewer key in the review
    information, never in the repository.
 7. **After approval**, check that the public link offers the new build. Builds
    expire after 90 days.
@@ -120,8 +119,7 @@ After Apple processes the uploaded build:
    feedback email, review contact and review instructions.
 2. Use the existing **OLIV Internal** and **OLIV Beta** external groups.
 3. Add the build to the external group and submit for Beta App Review.
-   Reviewers can use Start free trial once the server's trial is on. Otherwise
-   supply a working OLIV API key through App Store Connect review information;
+   Supply a working OLIV API key through App Store Connect review information;
    do not commit it or include it in the public beta description.
 4. Once the build is approved, verify that the existing public link offers
    the approved build, then share it with testers.
@@ -134,16 +132,15 @@ describe review and public-link availability. Builds expire after 90 days.
 OLIV turns Thai and English speech into editable text using your configured
 OLIV server. Record in the app, keep a local transcript history, clean existing
 text, and optionally use the OLIV keyboard and Shortcuts for dictation handoff.
-Requires iOS 18 or later. Tap Start free trial, or connect your
-own OLIV server. The keyboard's Full Access is optional for ordinary typing and
+Requires iOS 18 or later. Connect your own OLIV server. The keyboard's Full Access is optional for ordinary typing and
 required for dictation handoff. Recording begins only when you request it.
 
 ## What to test (public)
 
-Tap Start free trial and follow setup. Test a recording in Thai and English,
+Connect your OLIV server and follow setup. Test a recording in Thai and English,
 compare raw and cleaned text, and try copy/paste. Enable the OLIV keyboard with
 Full Access, put Toggle OLIV on the Action button or in Control Center, and try
 it in your usual apps. Report failures and your device and iOS version through
 TestFlight.
 
-Testers use their own trial key, or their own OLIV API key.
+Testers use their own OLIV API key.

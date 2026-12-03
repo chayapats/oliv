@@ -987,16 +987,6 @@
         }
       }
     },
-    "Enter an API key for this server. Your trial key works only with the server that issued it.": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ใส่ API key สำหรับเซิร์ฟเวอร์นี้ key ทดลองใช้ได้เฉพาะกับเซิร์ฟเวอร์ที่ออกให้เท่านั้น"
-          }
-        }
-      }
-    },
     "Enter an OLIV server URL without credentials, a query, or a fragment.": {
       "localizations": {
         "th": {
@@ -1184,26 +1174,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "ถ้าอยากใช้ Shortcuts แบบรันสองครั้งแล้วคัดลอกลงคลิปบอร์ด ให้ปิดการหยุดอัตโนมัติของปุ่มแอ็คชั่น แล้วต่อ Toggle OLIV ด้วย ถ้า ผลลัพธ์ มีค่าใดๆ → คัดลอกไปยังคลิปบอร์ด รันครั้งแรกจะเริ่มอัด ครั้งที่สองจะหยุดและคัดลอก เลือก เฉพาะในเครื่อง เพื่อเก็บคลิปบอร์ดไว้บน iPhone เครื่องนี้"
-          }
-        }
-      }
-    },
-    "Free to try. No account or card. Audio goes to the OLIV server to become text, and isn't kept there.": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ทดลองใช้ฟรี ไม่ต้องมีบัญชีหรือบัตร เสียงจะถูกส่งไปที่เซิร์ฟเวอร์ OLIV เพื่อแปลงเป็นข้อความ และจะไม่ถูกเก็บไว้"
-          }
-        }
-      }
-    },
-    "Free trial until %@.": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ทดลองใช้ฟรีถึง %@"
           }
         }
       }
@@ -2695,32 +2665,12 @@
         }
       }
     },
-    "Start a free trial, or add your own API key.": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "เริ่มทดลองใช้ฟรี หรือเพิ่ม API key ของคุณเอง"
-          }
-        }
-      }
-    },
     "Start dictation and finish automatically after a pause, inserting into the active OLIV keyboard. Run again to finish sooner. Automatic finish can be disabled in OLIV. The microphone stays off between captures.": {
       "localizations": {
         "th": {
           "stringUnit": {
             "state": "translated",
             "value": "เริ่มอัดเสียงและหยุดเองเมื่อคุณเว้นจังหวะ แล้วแทรกข้อความลงในคีย์บอร์ด OLIV ที่เปิดอยู่ สั่งอีกครั้งถ้าอยากหยุดเร็วขึ้น ปิดการหยุดอัตโนมัติได้ใน OLIV ไมโครโฟนจะปิดอยู่ระหว่างการอัดแต่ละครั้ง"
-          }
-        }
-      }
-    },
-    "Start free trial": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "เริ่มทดลองใช้ฟรี"
           }
         }
       }
@@ -3111,16 +3061,6 @@
         }
       }
     },
-    "The free trial is closed right now. Try again later.": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ตอนนี้ปิดรับทดลองใช้ฟรีอยู่ ลองใหม่ภายหลัง"
-          }
-        }
-      }
-    },
     "The keyboard focus is no longer valid.": {
       "localizations": {
         "th": {
@@ -3461,16 +3401,6 @@
         }
       }
     },
-    "Today's free trials are taken. Try again tomorrow.": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "สิทธิ์ทดลองใช้ฟรีของวันนี้หมดแล้ว ลองใหม่พรุ่งนี้"
-          }
-        }
-      }
-    },
     "Toggle OLIV": {},
     "Too many keyboard handoffs are pending. Try again shortly.": {
       "localizations": {
@@ -3608,16 +3538,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "ใช้ได้ในทุกแอป"
-          }
-        }
-      }
-    },
-    "Use my own server or API key": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ใช้เซิร์ฟเวอร์หรือ API key ของฉันเอง"
           }
         }
       }
@@ -3904,16 +3824,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "ข้อความที่อัดเสียงเสร็จและที่เกลาแล้วจะแสดงที่นี่"
-          }
-        }
-      }
-    },
-    "Your free trial has ended. Tap to continue.": {
-      "localizations": {
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ทดลองใช้ฟรีหมดแล้ว แตะเพื่อใช้ต่อ"
           }
         }
       }

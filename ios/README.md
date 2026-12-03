@@ -38,13 +38,11 @@ On this development Mac, Xcode-beta.app supplies the working iOS 27 SDK and runs
 
 First launch walks through everything, and each step checks itself:
 
-1. **Start free trial** requests a trial key from the server baked into the build (`OLIV_DEFAULT_API_URL`) and saves it to Keychain. Nobody sees or pastes a key. **I have an API key** goes to Settings instead. Source builds have no default server, so they show only that option.
+1. **I have an API key** opens Settings for your OLIV server's address and its key. Saving a working connection brings setup back for the remaining steps.
 2. **Allow microphone**, with a button to iPhone Settings if it was refused, and **Skip for now** to finish setup without it.
 3. **Try it now** records and shows a first result, before any keyboard setup.
 4. **Use it in every app** opens OLIV's page in iPhone Settings, then confirms OLIV's keyboard is live in a practice field.
 5. **Start with one press** shows how to put **Toggle OLIV** on the Action button or in Control Center.
-
-The app and the optional [free-trial server](../server/README.md#free-trial) work together; a server without one answers the trial request with a plain "closed" message.
 
 ## Connect your own server
 

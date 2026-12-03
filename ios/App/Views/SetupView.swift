@@ -15,7 +15,7 @@ struct SetupView: View {
 
     init(model: AppModel) {
         _model = Bindable(model)
-        // Reopening after the trial started continues with the remaining steps.
+        // Reopening after connecting continues with the remaining steps.
         _step = State(initialValue: model.isConfigured ? .microphone : .welcome)
     }
 
@@ -56,33 +56,11 @@ struct SetupView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 18) {
             title("Speak. OLIV writes.", "Thai and English in one sentence, turned into clean text in any app.")
-            if model.offersTrial {
-                Button {
-                    Task { await model.startTrial() }
-                } label: {
-                    HStack(spacing: 10) {
-                        if model.isStartingTrial { ProgressView().tint(OlivTheme.oliveContrast) }
-                        Text("Start free trial")
-                    }
-                    .frame(maxWidth: .infinity)
-                }
+            Text("Connect to your OLIV server.")
+                .font(.subheadline)
+                .foregroundStyle(OlivTheme.secondary)
+            Button { model.connectFromSetup() } label: { wide("I have an API key") }
                 .buttonStyle(OlivPrimaryButtonStyle())
-                .disabled(model.isStartingTrial)
-                .accessibilityIdentifier("startTrialButton")
-                Text("Free to try. No account or card. Audio goes to the OLIV server to become text, and isn't kept there.")
-                    .font(.caption)
-                    .foregroundStyle(OlivTheme.secondary)
-                if let message = model.trialMessage {
-                    Text(message)
-                        .font(.subheadline)
-                        .foregroundStyle(OlivTheme.warning)
-                        .accessibilityIdentifier("trialMessage")
-                }
-            }
-            Button { leaveForSettings() } label: { wide("I have an API key") }
-                .buttonStyle(OlivSecondaryButtonStyle())
-                .disabled(model.isStartingTrial)
-                .disabled(model.isStartingTrial)
                 .accessibilityIdentifier("useOwnKeyButton")
         }
     }
@@ -268,8 +246,4 @@ struct SetupView: View {
         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
     }
 
-    private func leaveForSettings() {
-        model.selectedTab = 2
-        model.finishSetup()
-    }
 }

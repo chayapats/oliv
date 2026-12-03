@@ -29,18 +29,9 @@ struct AppSettings: Codable, Equatable {
     var credentialBinding: String?
     /// Optional so settings written before the public API migration still decode.
     var requiresNewAPIKey: Bool?
-    /// Set while this iPhone uses a free-trial key. The server enforces the date.
-    var trialExpiresAt: Date?
-    /// Where the saved trial key came from. Separate from `serverURL`, which is
-    /// an editable draft that other saves can persist. Builds before this field
-    /// could only get a trial from the build's default server.
-    var trialIssuerURL: String?
-    var trialIssuer: String? {
-        trialIssuerURL ?? (trialExpiresAt == nil ? nil : Self.defaultServerURL)
-    }
-
     /// Nil on a new install and for anyone who connected before first-run setup
-    /// existed. AppModel's init tells those two apart.
+    /// existed (AppModel's init tells those two apart); false while first-run
+    /// setup waits for a connection or for its remaining steps.
     var finishedSetup: Bool?
 
     /// Request options. A server with dictionary sync applies the synced

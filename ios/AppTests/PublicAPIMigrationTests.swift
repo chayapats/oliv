@@ -15,68 +15,6 @@ final class PublicAPIMigrationTests: XCTestCase {
     }
 
     @MainActor
-    func testATrialKeyStaysWithTheServerThatIssuedIt() async throws {
-        let directory = migrationTestDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let credentials = MemoryCredentialStore()
-        let model = AppModel(directory: directory, credentials: credentials,
-            capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
-            clientFactory: { _ in PublicAPITestService() },
-            requestTrialKey: { _ in TrialKey(token: "trial-key", expiresAt: Date().addingTimeInterval(86_400)) })
-        model.trialServerURL = "https://trial.example.com"
-        await model.startTrial()
-        let issuer = model.settings.serverURL
-        let binding = model.settings.credentialBinding
-
-        model.settings.serverURL = "https://other.example.com"
-        model.saveSettings()
-        XCTAssertNotNil(model.message)
-        XCTAssertFalse(model.isConfigured)
-        XCTAssertEqual(model.settings.credentialBinding, binding)
-
-        // A key chosen for that address is fine.
-        model.tokenInput = "their-own-key"
-        model.saveSettings()
-        XCTAssertNil(model.message)
-        XCTAssertTrue(model.isConfigured)
-        XCTAssertNil(model.settings.trialExpiresAt)
-        XCTAssertNil(model.settings.trialIssuerURL)
-        XCTAssertNotEqual(model.settings.serverURL, issuer)
-    }
-
-    @MainActor
-    func testAnotherSavePersistingTheDraftAddressDoesNotMoveATrialKey() async throws {
-        let directory = migrationTestDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let credentials = MemoryCredentialStore()
-        let service = PublicAPITestService()
-        let open = {
-            let model = AppModel(directory: directory, credentials: credentials,
-                capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
-                clientFactory: { _ in service },
-                requestTrialKey: { _ in TrialKey(token: "trial-key", expiresAt: Date().addingTimeInterval(86_400)) })
-            model.trialServerURL = "https://trial.example.com"
-            return model
-        }
-        let first = open()
-        await first.startTrial()
-        first.settings.serverURL = "https://other.example.com"
-        first.finishSetup() // Writes the edited address to settings.json.
-
-        let reopened = open()
-        XCTAssertEqual(reopened.settings.serverURL, "https://other.example.com")
-        XCTAssertEqual(reopened.settings.trialIssuerURL, "https://trial.example.com")
-        let binding = reopened.settings.credentialBinding
-        reopened.saveSettings()
-        XCTAssertNotNil(reopened.message)
-        XCTAssertEqual(reopened.settings.credentialBinding, binding, "not paired with the other server")
-        await reopened.cleanText("must stay here")
-        let sent = await service.counts()
-        XCTAssertEqual(sent.clean, 0)
-    }
-
-    /// Keychain survives what settings don't, like deleting and reinstalling.
-    @MainActor
     func testAKeyWithNoKnownOriginMustBeEnteredAgain() async throws {
         for damaged in [false, true] {
             let directory = migrationTestDirectory()
@@ -103,24 +41,6 @@ final class PublicAPIMigrationTests: XCTestCase {
             XCTAssertNil(model.message)
             XCTAssertTrue(model.isConfigured)
         }
-    }
-
-    @MainActor
-    func testATrialKeyIsNeverLeftWithoutItsIssuer() async throws {
-        let directory = migrationTestDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        // A directory here makes the settings write fail.
-        try FileManager.default.createDirectory(at: directory.appendingPathComponent("settings.json"),
-                                                withIntermediateDirectories: true)
-        let credentials = MemoryCredentialStore()
-        let model = AppModel(directory: directory, credentials: credentials,
-            capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
-            clientFactory: { _ in PublicAPITestService() },
-            requestTrialKey: { _ in TrialKey(token: "trial-key", expiresAt: Date().addingTimeInterval(86_400)) })
-        model.trialServerURL = "https://trial.example.com"
-        await model.startTrial()
-        XCTAssertFalse(model.isConfigured)
-        XCTAssertNil(try credentials.read())
     }
 
     @MainActor
@@ -350,52 +270,35 @@ private struct PublicAPIHarness {
 }
 
 @MainActor
-final class FreeTrialTests: XCTestCase {
-    private func makeModel(_ request: @escaping (URL) async throws -> TrialKey,
-                           credentials: MemoryCredentialStore = MemoryCredentialStore()) -> (AppModel, URL) {
+final class FirstRunSetupTests: XCTestCase {
+    private func makeModel(credentials: MemoryCredentialStore = MemoryCredentialStore()) -> (AppModel, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel(directory: directory, credentials: credentials,
                              capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
-                             clientFactory: { _ in PublicAPITestService() }, requestTrialKey: request)
-        model.trialServerURL = "https://oliv.example.com"
+                             clientFactory: { _ in PublicAPITestService() })
         return (model, directory)
     }
 
-    func testTrialConnectsWithoutTheUserSeeingOrEnteringAKey() async throws {
-        let credentials = MemoryCredentialStore()
-        let end = Date().addingTimeInterval(604_800)
-        let (model, directory) = makeModel({ _ in TrialKey(token: "oliv_trial_key", expiresAt: end) }, credentials: credentials)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        await model.startTrial()
-        XCTAssertTrue(model.isConfigured)
-        XCTAssertEqual(try credentials.read(), "oliv_trial_key")
-        XCTAssertEqual(model.tokenInput, "")
-        XCTAssertEqual(model.settings.trialExpiresAt, end)
-        XCTAssertFalse(model.trialHasEnded)
+    /// First-run setup leaves for Settings; saving a working connection there
+    /// brings it back for its remaining steps.
+    private func connectFromSetup(_ model: AppModel) {
+        model.connectFromSetup()
+        model.settings.serverURL = "https://own.example.com"
+        model.tokenInput = "my-own-key"
+        model.saveSettings()
     }
 
-    func testTrialRefusalLeavesTheAppUnconfiguredWithAPlainMessage() async throws {
-        let (model, directory) = makeModel({ _ in throw TrialRefusal.limitReached })
-        defer { try? FileManager.default.removeItem(at: directory) }
-        await model.startTrial()
-        XCTAssertFalse(model.isConfigured)
-        XCTAssertEqual(model.trialMessage, "Today's free trials are taken. Try again tomorrow.")
-    }
-
-    func testReopeningContinuesSetupThatTheTrialStarted() async throws {
+    func testReopeningContinuesSetupAfterConnecting() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let credentials = MemoryCredentialStore(token: nil)
         func open() -> AppModel {
-            let model = AppModel(directory: directory, credentials: credentials,
-                                 capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
-                                 clientFactory: { _ in PublicAPITestService() },
-                                 requestTrialKey: { _ in TrialKey(token: "oliv_trial_key", expiresAt: Date().addingTimeInterval(60)) })
-            model.trialServerURL = "https://oliv.example.com"
-            return model
+            AppModel(directory: directory, credentials: credentials,
+                     capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
+                     clientFactory: { _ in PublicAPITestService() })
         }
         let first = open()
-        await first.startTrial()
+        connectFromSetup(first)
         XCTAssertTrue(first.isConfigured)
         let reopened = open()
         XCTAssertTrue(reopened.isConfigured)
@@ -404,12 +307,22 @@ final class FreeTrialTests: XCTestCase {
         XCTAssertFalse(open().isInSetup)
     }
 
-    func testRenewingAfterSetupDoesNotReopenIt() async throws {
-        let (model, directory) = makeModel({ _ in TrialKey(token: "oliv_trial_key", expiresAt: Date().addingTimeInterval(60)) })
+    func testLeavingSetupToConnectKeepsItUnfinished() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        model.finishSetup()
-        await model.startTrial()
-        XCTAssertEqual(model.settings.finishedSetup, true)
+        let credentials = MemoryCredentialStore(token: nil)
+        func open() -> AppModel {
+            AppModel(directory: directory, credentials: credentials,
+                     capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
+                     clientFactory: { _ in PublicAPITestService() })
+        }
+        let first = open()
+        first.connectFromSetup()
+        XCTAssertFalse(first.isInSetup, "Settings must be reachable")
+        XCTAssertEqual(first.selectedTab, 2)
+        // Quit before connecting: the next launch starts setup again.
+        XCTAssertTrue(open().isInSetup)
+        XCTAssertFalse(open().isConfigured)
     }
 
     func testDeniedMicrophoneIsVisibleWithoutAnotherSignal() async throws {
@@ -459,37 +372,6 @@ final class FreeTrialTests: XCTestCase {
         } catch { XCTAssertEqual((error as? URLError)?.code, .unknown) }
     }
 
-    func testRenewalFailureIsVisibleOutsideSetup() async throws {
-        let (model, directory) = makeModel({ _ in throw TrialRefusal.closed })
-        defer { try? FileManager.default.removeItem(at: directory) }
-        model.finishSetup()
-        await model.startTrial()
-        XCTAssertEqual(model.message, "The free trial is closed right now. Try again later.")
-    }
-
-    func testFailedTrialCommitKeepsThePreviousConnection() async throws {
-        let credentials = MemoryCredentialStore(token: "existing-key")
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let model = AppModel(directory: directory, credentials: credentials,
-                             capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
-                             clientFactory: { _ in PublicAPITestService() },
-                             requestTrialKey: { _ in TrialKey(token: "oliv_trial_key", expiresAt: Date().addingTimeInterval(60)) })
-        model.trialServerURL = "https://oliv.example.com"
-        model.settings.serverURL = "https://own.example.com"
-        model.tokenInput = "existing-key"
-        model.saveSettings()
-        // A directory at the settings path makes the atomic write fail.
-        let settingsFile = directory.appendingPathComponent("settings.json")
-        try FileManager.default.removeItem(at: settingsFile)
-        try FileManager.default.createDirectory(at: settingsFile.appendingPathComponent("x"), withIntermediateDirectories: true)
-        await model.startTrial()
-        XCTAssertEqual(try credentials.read(), "existing-key")
-        XCTAssertEqual(model.settings.serverURL, "https://own.example.com")
-        XCTAssertNil(model.settings.trialExpiresAt)
-        XCTAssertNotNil(model.trialMessage)
-    }
-
     func testEditingTheAddressNeverReopensSetupForAConnectedUser() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -512,85 +394,20 @@ final class FreeTrialTests: XCTestCase {
         XCTAssertFalse(upgraded.isInSetup)
     }
 
-    func testPendingTrialKeepsTheProcessUntilItFinishes() async throws {
-        let gate = TrialGate()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        var releases = 0
-        let model = AppModel(directory: directory, credentials: MemoryCredentialStore(token: "key"),
-                             capture: FixtureAudioCapture(directory: directory), liveActivitiesEnabled: false,
-                             clientFactory: { _ in PublicAPITestService() },
-                             requestTrialKey: { _ in await gate.wait() },
-                             isInBackground: { true }, releaseProcess: { releases += 1 })
-        model.settings.serverURL = "https://oliv.example.com"
-        model.tokenInput = "test-token"
-        model.saveSettings()
-        model.trialServerURL = "https://oliv.example.com"
-        try await model.startFromIntent(allowKeyboardDelivery: false)
-        await model.cancel()
-        let trial = Task { await model.startTrial() }
-        await gate.waitUntilRequested()
-        try await Task.sleep(for: .seconds(1.8))
-        XCTAssertEqual(releases, 0)
-        await gate.finish(TrialKey(token: "oliv_trial_key", expiresAt: Date().addingTimeInterval(60)))
-        await trial.value
-        try await Task.sleep(for: .seconds(1.8))
-        XCTAssertEqual(releases, 1)
-    }
-
-    func testConnectingAnotherWayWhileATrialIsPendingWins() async throws {
-        let gate = TrialGate()
-        let credentials = MemoryCredentialStore()
-        let (model, directory) = makeModel({ _ in await gate.wait() }, credentials: credentials)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let trial = Task { await model.startTrial() }
-        await gate.waitUntilRequested()
-        model.settings.serverURL = "https://own.example.com"
-        model.tokenInput = "test-token"
-        model.tokenInput = "my-own-key"
-        model.saveSettings()
-        await gate.finish(TrialKey(token: "oliv_trial_key", expiresAt: Date().addingTimeInterval(60)))
-        await trial.value
-        XCTAssertEqual(try credentials.read(), "my-own-key")
-        XCTAssertEqual(model.settings.serverURL, "https://own.example.com")
-        XCTAssertNil(model.settings.trialExpiresAt)
-    }
-
-    func testTypingAnOwnKeyEndsTrialMode() async throws {
-        let (model, directory) = makeModel({ _ in TrialKey(token: "oliv_trial_key", expiresAt: Date().addingTimeInterval(60)) })
-        defer { try? FileManager.default.removeItem(at: directory) }
-        await model.startTrial()
-        model.tokenInput = "my-own-key"
-        model.saveSettings()
-        XCTAssertNil(model.settings.trialExpiresAt)
-    }
-
     func testSetupStaysOpenAfterConnectingUntilFinished() async throws {
-        let (model, directory) = makeModel({ _ in TrialKey(token: "oliv_trial_key", expiresAt: Date().addingTimeInterval(60)) })
+        let (model, directory) = makeModel()
         defer { try? FileManager.default.removeItem(at: directory) }
         XCTAssertTrue(model.isInSetup)
-        await model.startTrial()
+        connectFromSetup(model)
+        XCTAssertTrue(model.isConfigured)
         XCTAssertTrue(model.isInSetup)
         model.finishSetup()
         XCTAssertFalse(model.isInSetup)
+        // A later save is an ordinary save: setup stays finished.
+        model.tokenInput = "another-key"
+        model.saveSettings()
+        XCTAssertFalse(model.isInSetup)
     }
-}
-
-private actor TrialGate {
-    private var waiter: CheckedContinuation<TrialKey, Never>?
-    private var requested: CheckedContinuation<Void, Never>?
-    func wait() async -> TrialKey {
-        await withCheckedContinuation { continuation in
-            waiter = continuation
-            requested?.resume()
-            requested = nil
-        }
-    }
-    func waitUntilRequested() async {
-        guard waiter == nil else { return }
-        await withCheckedContinuation { requested = $0 }
-    }
-    func finish(_ key: TrialKey) { waiter?.resume(returning: key) }
 }
 
 private actor PublicAPITestService: OlivServing {

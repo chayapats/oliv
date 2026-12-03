@@ -219,7 +219,7 @@ struct CaptureView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("A small setup. A smoother flow.")
                             .font(.subheadline.weight(.semibold))
-                        Text("Start a free trial, or add your own API key.")
+                        Text("Connect to your OLIV server.")
                             .font(.caption)
                             .foregroundStyle(OlivTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)

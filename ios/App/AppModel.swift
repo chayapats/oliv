@@ -37,10 +37,8 @@ final class AppModel {
     var message: String?
     var connectionMessage: String?
     var isCheckingConnection = false
-    var isStartingTrial = false
     /// Stays set after connecting so setup can finish its remaining steps.
     var isInSetup = false
-    var trialMessage: String?
     /// Stored, because iOS doesn't tell SwiftUI when this permission changes.
     private(set) var microphoneDenied = false
     var hasToken = false
@@ -59,11 +57,6 @@ final class AppModel {
         // UI redraws must not read Keychain on every audio-meter tick.
         return (try? OlivConfiguration(baseURL: url, token: "configured", allowsInsecureHTTP: settings.allowsInsecureHTTP)) != nil
     }
-    /// Free trials come from the server this build ships with. A source build
-    /// without one has nothing to ask.
-    var trialServerURL = AppSettings.defaultServerURL
-    var offersTrial: Bool { !trialServerURL.isEmpty }
-    var trialHasEnded: Bool { settings.trialExpiresAt.map { $0 <= Date() } ?? false }
     private static let busyPhases: Set<CapturePhase> = [.preparing, .recording, .processing]
     var isBusy: Bool { Self.busyPhases.contains(phase) }
     var isRecording: Bool { phase == .recording }
@@ -85,7 +78,6 @@ final class AppModel {
     @ObservationIgnored private let keyboardDelivery: (any KeyboardDelivering)?
     @ObservationIgnored private var keyboardTarget: KeyboardCaptureTarget?
     @ObservationIgnored private var keyboardCaptureRequested = false
-    @ObservationIgnored private let requestTrialKey: (URL) async throws -> TrialKey
     @ObservationIgnored private let isInBackground: @MainActor () -> Bool
     private enum IntentStartStage { case setup, liveActivity, microphone }
     @ObservationIgnored private var intentStartStage: IntentStartStage = .setup
@@ -126,7 +118,6 @@ final class AppModel {
          liveActivity: (any LiveActivityControlling)? = nil,
          keyboardDelivery: (any KeyboardDelivering)? = nil,
          clientFactory: @escaping (OlivConfiguration) -> any OlivServing = { OlivClient(configuration: $0) },
-         requestTrialKey: @escaping (URL) async throws -> TrialKey = { try await TrialClient.requestKey(baseURL: $0) },
          isInBackground: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .background },
          releaseProcess: (() -> Void)? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -134,7 +125,6 @@ final class AppModel {
         self.credentials = credentials
         self.capture = capture ?? AudioCaptureService(directory: self.directory)
         self.clientFactory = clientFactory
-        self.requestTrialKey = requestTrialKey
         self.isInBackground = isInBackground
         self.releaseProcess = releaseProcess
         self.liveActivitiesEnabled = liveActivitiesEnabled
@@ -201,7 +191,7 @@ final class AppModel {
             Task { @MainActor [weak self] in await self?.stopFromIntent() }
         }
         // Decided once: editing the address in Settings must never reopen setup.
-        // An explicit false is a trial that started here and hasn't finished yet;
+        // An explicit false is first-run setup that hasn't finished yet;
         // nil with saved settings is an install from before setup existed, even
         // one that must reconnect first.
         isInSetup = settings.finishedSetup == false || (settings.finishedSetup == nil && !installedBefore)
@@ -275,12 +265,6 @@ final class AppModel {
                 guard savedCredentialBinding == Self.credentialBinding(token: token, serverURL: savedServerURL) else {
                     throw OlivError.invalidConfiguration(String(localized: "Enter your API key again. OLIV can't confirm which server the saved key belongs to."))
                 }
-                // A trial key belongs to the server that issued it. Only a key
-                // someone chose for the new address may go there.
-                if let issuer = settings.trialIssuer,
-                   settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines) != issuer {
-                    throw OlivError.invalidConfiguration(String(localized: "Enter an API key for this server. Your trial key works only with the server that issued it."))
-                }
             }
             guard let url = URL(string: settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                 throw AppCaptureError.setupRequired
@@ -288,10 +272,6 @@ final class AppModel {
             _ = try OlivConfiguration(baseURL: url, token: token, allowsInsecureHTTP: settings.allowsInsecureHTTP)
             var approved = settings
             approved.requiresNewAPIKey = false
-            if !entered.isEmpty {
-                approved.trialExpiresAt = nil
-                approved.trialIssuerURL = nil
-            }
             approved.credentialBinding = Self.credentialBinding(token: token,
                 serverURL: settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines))
             let data = try JSONEncoder().encode(approved)
@@ -308,76 +288,19 @@ final class AppModel {
             connectionMessage = String(localized: "Settings saved.")
             message = nil
             scheduleDictionarySync(after: 0)
+            // First run: connected, so setup goes on with its remaining steps.
+            if settings.finishedSetup == false { isInSetup = true }
         } catch { message = safeDescription(error) }
     }
 
-    /// One tap from nothing to a working connection: the key goes straight into
-    /// Keychain, so nobody copies, pastes or sees it.
-    func startTrial() async {
-        guard !isBusy, !isStartingTrial, let url = URL(string: trialServerURL) else { return }
-        isStartingTrial = true
-        trialMessage = nil
-        defer {
-            isStartingTrial = false
-            scheduleProcessRelease()
-        }
-        let generation = connectionGeneration
-        let address = settings.serverURL
-        do {
-            let key = try await requestTrialKey(url)
-            guard !isBusy else { throw OlivError.invalidConfiguration(String(localized: "Finish this dictation before changing settings.")) }
-            // Someone who connected another way while this waited keeps that.
-            guard generation == connectionGeneration, address == settings.serverURL else { return }
-            try commitTrial(key)
-            connectionMessage = nil
-        } catch TrialRefusal.closed {
-            showTrialFailure(String(localized: "The free trial is closed right now. Try again later."))
-        } catch TrialRefusal.limitReached {
-            showTrialFailure(String(localized: "Today's free trials are taken. Try again tomorrow."))
-        } catch {
-            showTrialFailure(safeDescription(error))
-        }
-    }
-
-    private func showTrialFailure(_ text: String) {
-        trialMessage = text
-        // Setup shows this itself; a renewal from the banner has only the message.
-        if !isInSetup { message = text }
-    }
-
-    private func commitTrial(_ key: TrialKey) throws {
-        var approved = settings
-        approved.serverURL = trialServerURL
-        approved.allowsInsecureHTTP = false
-        approved.requiresNewAPIKey = false
-        approved.trialExpiresAt = key.expiresAt
-        approved.trialIssuerURL = trialServerURL
-        if isInSetup { approved.finishedSetup = false }
-        approved.credentialBinding = Self.credentialBinding(token: key.token, serverURL: trialServerURL)
-        let data = try JSONEncoder().encode(approved)
-        // Settings first, because they name the key's issuer: a key must never
-        // sit in Keychain without it, and release builds can't delete one.
-        let settingsURL = directory.appendingPathComponent("settings.json")
-        let previousSettings = try? Data(contentsOf: settingsURL)
-        try data.write(to: settingsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        do {
-            try credentials.write(key.token)
-        } catch {
-            if let previousSettings {
-                try? previousSettings.write(to: settingsURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            } else {
-                try? FileManager.default.removeItem(at: settingsURL)
-            }
-            throw error
-        }
-        settings = approved
-        persistedSettings = approved
-        let previousBinding = savedCredentialBinding
-        savedServerURL = trialServerURL
-        savedCredentialBinding = approved.credentialBinding
-        connectionChanged(from: previousBinding)
-        hasToken = true
-        message = nil
+    /// First-run setup leaves for Settings to enter the server and its key.
+    /// Setup stays unfinished: it reopens once the connection is saved, and
+    /// on the next launch.
+    func connectFromSetup() {
+        selectedTab = 2
+        isInSetup = false
+        settings.finishedSetup = false
+        persistSettings()
     }
 
     var microphoneAllowed: Bool { capture.hasPermission }
@@ -503,7 +426,7 @@ final class AppModel {
     }
 
     private var canReleaseProcess: Bool {
-        !isBusy && !isStartingTrial && liveActivityCalls == 0 && isInBackground()
+        !isBusy && liveActivityCalls == 0 && isInBackground()
             && cleanupDraft.isEmpty && tokenInput.isEmpty && settings == persistedSettings
     }
 

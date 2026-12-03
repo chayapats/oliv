@@ -33,10 +33,19 @@ final class OlivUITests: XCTestCase {
         attachScreenshot(app, named: "OLIV-result")
     }
 
+    /// First-run setup leaves for Settings to connect; saving the connection
+    /// (the fixture has the address and key filled in) brings setup back.
     @MainActor
-    func testFirstRunGoesFromFreeTrialToFinishedSetup() {
+    private func connectFromSetup(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.buttons["useOwnKeyButton"], in: app)
+        XCTAssertTrue(app.textFields["serverURLField"].waitForExistence(timeout: 5), file: file, line: line)
+        tap(app.buttons["saveSettingsButton"], in: app)
+    }
+
+    @MainActor
+    func testFirstRunGoesFromConnectingToFinishedSetup() {
         let app = launch(["--first-run"])
-        tap(app.buttons["startTrialButton"], in: app)
+        connectFromSetup(in: app)
         tap(app.buttons["setupRecordButton"], in: app)
         XCTAssertFalse(app.buttons["setupNextButton"].isEnabled, "Skipping would leave the microphone on")
         tap(app.buttons["setupRecordButton"], in: app)
@@ -47,7 +56,8 @@ final class OlivUITests: XCTestCase {
         tap(app.buttons["finishSetupButton"], in: app)
         XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 3))
         app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(app.switches["ownServerToggle"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.textFields["serverURLField"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["finishSetupButton"].exists, "Setup must not come back once finished")
     }
 
     /// Build 19 left only "Open Settings" here, so someone who refused, or whose
@@ -61,7 +71,7 @@ final class OlivUITests: XCTestCase {
         addTeardownBlock { @MainActor in XCUIApplication().resetAuthorizationStatus(for: .microphone) }
         app.launchArguments = ["--ui-testing", "--first-run", "--system-microphone-permission"]
         app.launch()
-        tap(app.buttons["startTrialButton"], in: app)
+        connectFromSetup(in: app)
         tap(app.buttons["allowMicrophoneButton"], in: app)
         refuseMicrophonePrompt()
         assertWayForwardWithoutMicrophone(in: app)
@@ -99,7 +109,7 @@ final class OlivUITests: XCTestCase {
     }
 
     @MainActor
-    func testFirstRunOffersAnExistingKeyWithoutTrial() {
+    func testFirstRunLeadsToTheConnectionFields() {
         let app = launch(["--first-run"])
         tap(app.buttons["useOwnKeyButton"], in: app)
         XCTAssertTrue(app.textFields["serverURLField"].waitForExistence(timeout: 3))

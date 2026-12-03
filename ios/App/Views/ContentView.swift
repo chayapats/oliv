@@ -51,19 +51,6 @@ struct ContentView: View {
                     .background(OlivTheme.warm)
                     .accessibilityIdentifier("demoBanner")
             }
-            if model.trialHasEnded {
-                Button {
-                    Task { await model.startTrial() }
-                } label: {
-                    Label("Your free trial has ended. Tap to continue.", systemImage: "clock")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(14)
-                }
-                .disabled(model.isStartingTrial)
-                .background(OlivTheme.warm)
-                .accessibilityIdentifier("trialEndedBanner")
-            }
             if let message = model.message, !message.isEmpty {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "info.circle.fill")

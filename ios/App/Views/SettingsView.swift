@@ -5,7 +5,6 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     @FocusState private var fieldIsFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var showsOwnServer = false
 
     var body: some View {
         ScrollView {
@@ -86,22 +85,14 @@ struct SettingsView: View {
         OlivCard {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .top, spacing: 12) {
-                    SectionHeading(title: "Your connection", caption: connectionCaption)
+                    SectionHeading(title: "Your connection", caption: "Connect to your OLIV server.")
                     Spacer(minLength: 0)
                     Image(systemName: "network")
                         .font(.title2.weight(.light))
                         .foregroundStyle(OlivTheme.olive)
                 }
 
-                if model.settings.trialExpiresAt != nil {
-                    Toggle("Use my own server or API key", isOn: $showsOwnServer)
-                        .font(.subheadline)
-                        .accessibilityIdentifier("ownServerToggle")
-                }
-
-                if model.settings.trialExpiresAt == nil || showsOwnServer {
-                    ownServerFields
-                }
+                ownServerFields
 
                 Button {
                     fieldIsFocused = false
@@ -131,13 +122,6 @@ struct SettingsView: View {
             }
             .disabled(model.isBusy)
         }
-    }
-
-    private var connectionCaption: LocalizedStringKey {
-        if let end = model.settings.trialExpiresAt {
-            return "Free trial until \(end.formatted(date: .abbreviated, time: .omitted))."
-        }
-        return "Connect to your OLIV server."
     }
 
     @ViewBuilder private var ownServerFields: some View {

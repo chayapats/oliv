@@ -29,8 +29,7 @@ enum PreviewEnvironment {
             liveActivitiesEnabled: false,
             keyboardDelivery: !realAudioFixture && (args.contains("--keyboard-test-host") || args.contains("--keyboard-integration-demo"))
                 ? KeyboardDeliveryCoordinator.makeDefault() : nil,
-            clientFactory: { _ in service },
-            requestTrialKey: { _ in TrialKey(token: "fixture-trial", expiresAt: Date().addingTimeInterval(604_800)) })
+            clientFactory: { _ in service })
         // Demos never open GitHub; the message shows a report would have gone.
         model.openExternalURL = { [weak model] url in
             let template = URLComponents(url: url, resolvingAgainstBaseURL: false)?
@@ -39,7 +38,9 @@ enum PreviewEnvironment {
         }
         if firstRun {
             model.isDemo = true
-            model.trialServerURL = "https://oliv.example"
+            // Drafts only: nothing is connected until Settings saves them.
+            model.settings.serverURL = "https://oliv.example"
+            model.tokenInput = "fixture-token"
             return model
         }
         model.settings.serverURL = "https://oliv.example"

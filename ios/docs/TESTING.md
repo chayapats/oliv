@@ -42,8 +42,8 @@ so anyone who couldn't or wouldn't allow it was stuck in setup. `main` adds
 **Skip for now**, which ends setup. Checked on 2026-11-03 on an iPhone 17 Pro
 simulator, iOS 26.4.1, with Xcode 27:
 
-- `OlivUITests/testRefusedMicrophoneStillLeadsOutOfSetup` starts the trial
-  with fixtures but uses the real permission (`--system-microphone-permission`):
+- `OlivUITests/testRefusedMicrophoneStillLeadsOutOfSetup` connects with
+  fixtures but uses the real permission (`--system-microphone-permission`):
   it resets the permission, taps **Don't Allow** on iOS's prompt, follows
   **Open Settings** into iPhone Settings, comes back, and leaves setup with
   **Skip for now**. With build 19's `SetupView` the same test fails because
@@ -51,8 +51,8 @@ simulator, iOS 26.4.1, with Xcode 27:
 - Allowing the microphone while OLIV waits in Settings (`simctl privacy grant`)
   ends OLIV's process (signal 9), as iOS does when a permission changes. On the
   next launch, the microphone step moves straight on to **Try it now**. A real
-  install resumes setup at that step, because the trial key and the unfinished
-  setup are saved (`testReopeningContinuesSetupThatTheTrialStarted`).
+  install resumes setup at that step, because the connection and the
+  unfinished setup are saved (`testReopeningContinuesSetupAfterConnecting`).
 
 Every other step already had a way forward: **I have an API key** on the
 first, **Skip for now** or **Next** on the practice and keyboard steps, and
