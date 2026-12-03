@@ -22,7 +22,9 @@
 //     to a calm indeterminate state: gentle breathing dots + "Transcribing…"
 //     (a static waveform glyph under Reduce Motion).
 //
-//   • Show/hide are quick alpha fades; hide() orders the panel out when done.
+//   • Show/hide are quick alpha fades; hide() orders the panel out when done
+//     and empties the view: a hidden window does not stop SwiftUI, and the
+//     dots left in it kept the app at about 10% CPU between dictations.
 //
 // Pure AppKit/SwiftUI, no third-party deps. Driven entirely by
 // DictationController's status transitions — the pill mirrors the state machine.
@@ -46,8 +48,8 @@ enum HUDPhase: Equatable { case warming, recording, processing, notice }
 /// coordinator drives: show(phase:), update(level:), hide(). @MainActor — all UI.
 @MainActor
 final class RecordingHUDController {
-    private let model = HUDModel()
-    private var panel: NSPanel?
+    let model = HUDModel()
+    private(set) var panel: NSPanel?
     private var isVisible = false
     /// Bumped on each notice() so a stale auto-hide (from an earlier notice)
     /// never dismisses a newer one. See notice().
@@ -79,6 +81,7 @@ final class RecordingHUDController {
         }
         if phase != .recording || !isVisible { model.preview = LivePreviewLine(settled: "", tentative: "") }
         model.phase = phase
+        model.isShown = true
         applyOverlayChrome(panel)
         position(panel)
         if isVisible {
@@ -89,13 +92,13 @@ final class RecordingHUDController {
             // (native fullscreen terminal hosts drop auxiliary panels).
             if !panel.isVisible || !panel.isOnActiveSpace {
                 panel.alphaValue = 1
-                panel.orderFrontRegardless()
+                orderFront(panel)
             }
             return
         }
         isVisible = true
         panel.alphaValue = 0
-        panel.orderFrontRegardless()   // never makeKey — must NOT steal focus
+        orderFront(panel)   // never makeKey — must NOT steal focus
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18
             panel.animator().alphaValue = 1
@@ -165,6 +168,7 @@ final class RecordingHUDController {
         }, completionHandler: { [weak self] in
             guard let self = self, !self.isVisible else { return }
             self.panel?.orderOut(nil)
+            self.model.isShown = false
         })
     }
 
@@ -196,16 +200,31 @@ final class RecordingHUDController {
     /// these when the frontmost Space changes under a fullscreen terminal.
     private func applyOverlayChrome(_ panel: NSPanel) {
         panel.level = Self.panelLevel
-        var behavior: NSWindow.CollectionBehavior = [
-            .canJoinAllSpaces,
-            .stationary,
-            .ignoresCycle,
-            .fullScreenAuxiliary,
-        ]
+        panel.collectionBehavior = Self.behavior(.canJoinAllSpaces)
+    }
+
+    /// The pill's collection behavior, on all Spaces or moved to the active one.
+    private static func behavior(_ spaces: NSWindow.CollectionBehavior) -> NSWindow.CollectionBehavior {
+        var behavior: NSWindow.CollectionBehavior = [.stationary, .ignoresCycle, .fullScreenAuxiliary]
+        behavior.formUnion(spaces)
         if #available(macOS 13.0, *) {
             behavior.insert(.canJoinAllApplications)
         }
-        panel.collectionBehavior = behavior
+        return behavior
+    }
+
+    /// Order the pill in on the Space in front. When any app leaves full
+    /// screen, macOS puts a window that was on all Spaces on one desktop only.
+    /// The window still reports canJoinAllSpaces, so setting it again does
+    /// nothing, and ordering it front shows it on that desktop alone: on the
+    /// others the pill never appeared. Found off the active Space, it is moved
+    /// here; the next show() asks for all Spaces again, which then takes.
+    private func orderFront(_ panel: NSPanel) {
+        panel.orderFrontRegardless()
+        guard !panel.isOnActiveSpace else { return }
+        panel.orderOut(nil)
+        panel.collectionBehavior = Self.behavior(.moveToActiveSpace)
+        panel.orderFrontRegardless()
     }
 
     private func startSpaceObserverIfNeeded() {
@@ -227,7 +246,7 @@ final class RecordingHUDController {
         guard isVisible, let panel = panel else { return }
         applyOverlayChrome(panel)
         position(panel)
-        panel.orderFrontRegardless()
+        orderFront(panel)
     }
 
     /// Center horizontally, sit a fixed margin above the Dock, on the screen with
@@ -252,6 +271,9 @@ final class HUDModel: ObservableObject {
     static let barCount = 27
 
     @Published var phase: HUDPhase = .recording
+    /// False while the pill is off screen: the view is then empty, so nothing
+    /// left in the last phase (the breathing dots) keeps asking for frames.
+    @Published var isShown = true
     @Published var engineID: String?
     @Published var mode: DictationMode = .dictate
     @Published var reduceMotion = false
@@ -321,13 +343,17 @@ struct RecordingHUDView: View {
     @ObservedObject var model: HUDModel
 
     var body: some View {
-        pill
-            .frame(width: model.showsPreview ? HUDLayout.preview.width : HUDLayout.compact.width,
-                   height: model.showsPreview ? HUDLayout.preview.height : HUDLayout.compact.height)
-            .animation(model.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85),
-                       value: model.showsPreview)
-            .padding(HUDLayout.canvasInset)
-            .frame(width: HUDLayout.canvas.width, height: HUDLayout.canvas.height, alignment: .bottom)
+        Group {
+            if model.isShown {
+                pill
+                    .frame(width: model.showsPreview ? HUDLayout.preview.width : HUDLayout.compact.width,
+                           height: model.showsPreview ? HUDLayout.preview.height : HUDLayout.compact.height)
+                    .animation(model.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85),
+                               value: model.showsPreview)
+            }
+        }
+        .padding(HUDLayout.canvasInset)
+        .frame(width: HUDLayout.canvas.width, height: HUDLayout.canvas.height, alignment: .bottom)
     }
 
     private var pill: some View {

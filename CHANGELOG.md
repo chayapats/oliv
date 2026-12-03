@@ -69,6 +69,13 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
 - **Corrections that lead into each other apply once.** With rules like
   `foo → docker` and `docker → X`, a word OLIV already corrected is no longer
   corrected again after the cleanup model changes its capitals or spacing.
+- **The recording indicator shows on every desktop.** After any app left full
+  screen, the indicator and its notices could appear on one desktop only;
+  dictation still worked, with nothing on screen. It now comes to the desktop
+  you're on.
+- **OLIV rests between dictations.** The hidden recording indicator kept
+  animating after each dictation, using about 10% of a CPU core until the next
+  one. It now uses none.
 
 ## [0.2.2] — 2026-10-28
 - **Your Dictionary understands Thai spellings.** Thai names and terms in your
