@@ -1,5 +1,6 @@
-// The recording pill between dictations (it must cost nothing) and on the
-// desktop in front (it must be there). The pill is briefly shown on screen.
+// The recording pill between dictations (it must cost nothing), on the desktop
+// in front (it must be there) and its waveform (layers on screen). The pill is
+// briefly shown on screen.
 
 import AppKit
 import SwiftUI
@@ -77,7 +78,56 @@ final class RecordingHUDTests: XCTestCase {
         try await wait("ordered out") { !panel.isVisible }
     }
 
+    /// On screen the waveform's bars are layers, eased by Core Animation outside
+    /// this process; SwiftUI eased them at about 20% of a core while the key was
+    /// held. They follow the levels, and go with the rest of the pill.
+    func testOnScreenWaveformIsDrawnInLayers() async throws {
+        let hud = RecordingHUDController()
+        hud.show(phase: .recording)
+        try await wait("layer waveform") { self.waveform(in: hud.panel?.contentView)?.bars.count == HUDModel.barCount }
+        let wave = try XCTUnwrap(waveform(in: hud.panel?.contentView))
+        let quiet = try XCTUnwrap(wave.bars.last).bounds.height
+        for _ in 0..<12 { hud.update(level: 1) }
+        try await wait("the newest bar grows") { (wave.bars.last?.bounds.height ?? 0) > quiet + 10 }
+        XCTAssertEqual(wave.bars.first?.bounds.height, quiet, "older bars have not moved yet")
+
+        hud.hide()
+        try await wait("ordered out") { hud.panel?.isVisible == false }
+        try await wait("emptied") { self.waveform(in: hud.panel?.contentView) == nil }
+    }
+
+    /// The layers have to round to pixels themselves, as SwiftUI's layout did
+    /// for its bars: crisp edges, centred, never touching.
+    func testWaveformBarsSitOnPixels() {
+        let size = CGSize(width: 188, height: 40)   // the compact pill's waveform
+        let levels = (0..<HUDModel.barCount).map { Float($0) / Float(HUDModel.barCount - 1) }
+        for scale in [1, 2] as [CGFloat] {
+            let frames = WaveformGeometry.frames(levels: levels, in: size, scale: scale)
+            XCTAssertEqual(frames.count, levels.count)
+            for (i, frame) in frames.enumerated() {
+                for edge in [frame.minX, frame.maxX, frame.minY, frame.maxY] {
+                    XCTAssertEqual(edge * scale, (edge * scale).rounded(), accuracy: 1e-6, "bar \(i) at \(scale)x")
+                }
+                XCTAssertEqual(frame.midY, size.height / 2, accuracy: 1e-6, "bar \(i) at \(scale)x")
+                XCTAssertGreaterThanOrEqual(frame.minX, 0)
+                XCTAssertLessThanOrEqual(frame.maxX, size.width)
+                if i > 0 { XCTAssertGreaterThan(frame.minX, frames[i - 1].maxX, "bar \(i) at \(scale)x") }
+            }
+            XCTAssertEqual(frames[0].height, WaveformGeometry.minHeight, accuracy: 1 / scale, "silence")
+            XCTAssertEqual(frames[levels.count - 1].height, size.height, accuracy: 1 / scale, "full level")
+        }
+        // What SwiftUI drew on a 2x display: 8-pixel bars, 9 where the rounding falls.
+        let widths = WaveformGeometry.frames(levels: levels, in: size, scale: 2).map { Int(($0.width * 2).rounded()) }
+        XCTAssertEqual(Set(widths), [8, 9])
+    }
+
     // MARK: Helpers
+
+    private func waveform(in view: NSView?) -> WaveformLayerView? {
+        guard let view else { return nil }
+        if let found = view as? WaveformLayerView { return found }
+        return view.subviews.lazy.compactMap { self.waveform(in: $0) }.first
+    }
 
     /// How many pixels the pill view draws on its clear canvas.
     private func drawnPixels(_ model: HUDModel) -> Int {

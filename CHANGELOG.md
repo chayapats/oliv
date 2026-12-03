@@ -75,7 +75,8 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   you're on.
 - **OLIV rests between dictations.** The hidden recording indicator kept
   animating after each dictation, using about 10% of a CPU core until the next
-  one. It now uses none.
+  one. It now uses none. While you hold the key, the waveform moves as smoothly
+  as before for about a fifth of the processor time.
 
 ## [0.2.2] — 2026-10-28
 - **Your Dictionary understands Thai spellings.** Thai names and terms in your

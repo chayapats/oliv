@@ -15,8 +15,10 @@
 //
 //   • RECORDING → a live waveform: ~27 bars scrolling right-to-left, heights
 //     driven by the REAL RMS levels AudioCapture streams (throttled to ~24 Hz),
-//     smoothed so it glides instead of jitters. Under Reduce Motion it degrades
-//     to a calm horizontal level meter (no scrolling).
+//     smoothed so it glides instead of jitters. On screen the bars are Core
+//     Animation layers: the glide is computed outside this process (see
+//     WaveformLayerView). Under Reduce Motion it degrades to a calm horizontal
+//     level meter (no scrolling).
 //
 //   • PROCESSING (key released, STT+cleanup in flight) → the same pill switches
 //     to a calm indeterminate state: gentle breathing dots + "Transcribing…"
@@ -189,7 +191,8 @@ final class RecordingHUDController {
         panel.hasShadow = false
         panel.isReleasedWhenClosed = false
         applyOverlayChrome(panel)
-        panel.contentView = NSHostingView(rootView: RecordingHUDView(model: model))
+        panel.contentView = NSHostingView(
+            rootView: RecordingHUDView(model: model).environment(\.liveWaveform, true))
         self.panel = panel
         startSpaceObserverIfNeeded()
         return panel
@@ -320,12 +323,16 @@ final class HUDModel: ObservableObject {
 /// default (blue) accent. Dynamic: the print olive #57761F reads well on the
 /// light vibrancy pill; dark mode gets the landing page's brighter #9DB24E so
 /// bars don't go muddy on the dark material.
-private extension Color {
-    static let olivAccent = Color(nsColor: NSColor(name: nil) { appearance in
+private extension NSColor {
+    static let olivAccent = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(calibratedRed: 0.616, green: 0.698, blue: 0.306, alpha: 1)  // #9DB24E
             : NSColor(calibratedRed: 0.341, green: 0.463, blue: 0.122, alpha: 1)  // #57761F
-    })
+    }
+}
+
+private extension Color {
+    static let olivAccent = Color(nsColor: .olivAccent)
 }
 
 /// Pill sizes. The canvas (the panel) fits the largest pill plus room for
@@ -481,30 +488,174 @@ private struct NoticeView: View {
 }
 
 /// Live waveform: symmetric-around-center bars whose heights are the scrolling
-/// level history. A short ease-out keeps each frame's height change smooth.
+/// level history, each change eased over a moment so the bars glide.
+///
+/// On screen (`liveWaveform`) the bars are Core Animation layers. Eased by
+/// SwiftUI, 27 views were laid out and committed at every display frame: about
+/// 20% of a core while the key was held, and as much again in the window
+/// server. Elsewhere (snapshots, which cannot host an AppKit view) SwiftUI
+/// draws the same bars, still.
 private struct WaveformBarsView: View {
     let history: [Float]
+    @Environment(\.liveWaveform) private var live
 
     var body: some View {
-        GeometryReader { geo in
-            let count = history.count
-            let spacing: CGFloat = 3
-            let barWidth = max(2, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
-            HStack(alignment: .center, spacing: spacing) {
-                ForEach(0..<count, id: \.self) { i in
-                    Capsule()
-                        .fill(Color.olivAccent)
-                        .frame(width: barWidth, height: barHeight(history[i], maxH: geo.size.height))
+        if live {
+            WaveformLayers(history: history)
+        } else {
+            GeometryReader { geo in
+                let barWidth = WaveformGeometry.barWidth(in: geo.size.width, count: history.count)
+                HStack(alignment: .center, spacing: WaveformGeometry.spacing) {
+                    ForEach(0..<history.count, id: \.self) { i in
+                        Capsule()
+                            .fill(Color.olivAccent)
+                            .frame(width: barWidth,
+                                   height: WaveformGeometry.barHeight(history[i], in: geo.size.height))
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .animation(.easeOut(duration: 0.09), value: history)
+        }
+    }
+}
+
+private struct LiveWaveformKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The waveform is on screen, in a window: draw it with Core Animation.
+    var liveWaveform: Bool {
+        get { self[LiveWaveformKey.self] }
+        set { self[LiveWaveformKey.self] = newValue }
+    }
+}
+
+/// Where the waveform's bars go. Both drawings share it; the layers also need
+/// the pixel rounding SwiftUI's layout does by itself.
+enum WaveformGeometry {
+    static let spacing: CGFloat = 3
+    static let minHeight: CGFloat = 3
+    /// The glide: SwiftUI's `.easeOut(duration: 0.09)`, which the bars had.
+    static let glide: CFTimeInterval = 0.09
+
+    static func barWidth(in width: CGFloat, count: Int) -> CGFloat {
+        max(2, (width - spacing * CGFloat(count - 1)) / CGFloat(count))
+    }
+
+    static func barHeight(_ level: Float, in height: CGFloat) -> CGFloat {
+        minHeight + CGFloat(max(0, min(1, level))) * (height - minHeight)
+    }
+
+    /// One frame per level, left to right, centred in `size`, every edge on a
+    /// pixel of a `scale`x display, so the bars are as crisp as SwiftUI's.
+    static func frames(levels: [Float], in size: CGSize, scale: CGFloat) -> [CGRect] {
+        let count = levels.count
+        guard count > 0, size.width > 0, size.height > 0, scale > 0 else { return [] }
+        let width = barWidth(in: size.width, count: count)
+        let pitch = width + spacing
+        let origin = (size.width - (width * CGFloat(count) + spacing * CGFloat(count - 1))) / 2
+        let pixel = { (value: CGFloat) in (value * scale).rounded() / scale }
+        let canvasPixels = (size.height * scale).rounded()
+        return levels.enumerated().map { i, level in
+            let left = pixel(origin + CGFloat(i) * pitch)
+            let right = max(left + 1 / scale, pixel(origin + CGFloat(i) * pitch + width))
+            // A whole number of pixels with the canvas's parity: centred, the
+            // top and bottom edges then both fall on pixels.
+            let wanted = barHeight(level, in: size.height) * scale
+            var pixels = wanted.rounded()
+            if (canvasPixels - pixels).truncatingRemainder(dividingBy: 2) != 0 {
+                pixels += wanted >= pixels ? 1 : -1
+            }
+            let height = max(1, pixels) / scale
+            return CGRect(x: left, y: (canvasPixels / scale - height) / 2, width: right - left, height: height)
+        }
+    }
+}
+
+private struct WaveformLayers: NSViewRepresentable {
+    let history: [Float]
+
+    func makeNSView(context: Context) -> WaveformLayerView { WaveformLayerView() }
+    func updateNSView(_ view: WaveformLayerView, context: Context) { view.levels = history }
+}
+
+/// The waveform as one layer per bar. A new level sets each bar's height at
+/// once and adds an ease-out from the old height on top, so a change that
+/// arrives mid-glide blends in as SwiftUI's did. The render server plays
+/// those at the display's rate; this process only acts when a level arrives.
+final class WaveformLayerView: NSView {
+    var levels: [Float] = [] {
+        didSet { if levels != oldValue { placeBars(animated: true) } }
+    }
+    private(set) var bars: [CALayer] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not in a nib") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    /// Also runs when the appearance changes: the accent differs in dark mode.
+    override func updateLayer() {
+        let color = NSColor.olivAccent.cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for bar in bars { bar.backgroundColor = color }
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        placeBars(animated: false)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        placeBars(animated: false)
+    }
+
+    private func placeBars(animated: Bool) {
+        guard let host = layer else { return }
+        let frames = WaveformGeometry.frames(levels: levels, in: bounds.size,
+                                             scale: window?.backingScaleFactor ?? 2)
+        var animated = animated
+        if bars.count != frames.count {
+            bars.forEach { $0.removeFromSuperlayer() }
+            bars = frames.map { _ in CALayer() }
+            bars.forEach(host.addSublayer)
+            needsDisplay = true   // colours them, in updateLayer()
+            animated = false      // nothing to glide from
+        }
+        for (bar, frame) in zip(bars, frames) {
+            let radius = min(frame.width, frame.height) / 2
+            let was = (height: bar.bounds.height, radius: bar.cornerRadius)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            bar.frame = frame
+            bar.cornerRadius = radius
+            CATransaction.commit()
+            guard animated else { continue }
+            glide(bar, "bounds.size.height", from: was.height - frame.height)
+            glide(bar, "cornerRadius", from: was.radius - radius)
         }
     }
 
-    private func barHeight(_ level: Float, maxH: CGFloat) -> CGFloat {
-        let minH: CGFloat = 3
-        return minH + CGFloat(max(0, min(1, level))) * (maxH - minH)
+    /// Ease `keyPath` from `offset` away back to its new value, on top of
+    /// whatever glides are still running.
+    private func glide(_ bar: CALayer, _ keyPath: String, from offset: CGFloat) {
+        guard offset != 0 else { return }
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.fromValue = offset
+        animation.toValue = 0
+        animation.isAdditive = true
+        animation.duration = WaveformGeometry.glide
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        bar.add(animation, forKey: nil)
     }
 }
 
