@@ -5,7 +5,7 @@ use oliv_pipeline::{
     audio, commands,
     dictate::Options,
     hallucination,
-    llm::{Llm, LlmError, Prompt, Request},
+    llm::{Generation as CleanupGeneration, Llm, LlmError, MAX_TOKENS, Prompt, Request},
     local,
     stt::{Stt, Transcript},
     transform,
@@ -60,21 +60,38 @@ struct ModelLlm<'a> {
 }
 impl Llm for ModelLlm<'_> {
     fn generate(&self, req: &Request) -> Result<String, LlmError> {
+        self.generate_checked(req).map(|g| g.text)
+    }
+
+    fn generate_checked(&self, req: &Request) -> Result<CleanupGeneration, LlmError> {
         let start = Instant::now();
+        let max_tokens = req.max_tokens();
+        let timeout = if max_tokens <= MAX_TOKENS {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(45)
+        };
         let reply = self.inference.request(
-            json!({"cmd":"generate","content":req.content()}),
-            Duration::from_secs(20),
+            json!({"cmd":"generate","content":req.content(),"max_tokens":max_tokens}),
+            timeout,
             self.id,
         );
         self.seconds
             .set(self.seconds.get() + start.elapsed().as_secs_f64());
-        reply
-            .map_err(LlmError)?
-            .get("generation")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| LlmError("Invalid generation reply".into()))
+        cleanup_generation(&reply.map_err(LlmError)?)
     }
+}
+/// The native runtime's `generate` reply for cleanup. Same contract as
+/// `transform_generation`: only `stop_reason: "stop"` vouches for the end.
+fn cleanup_generation(reply: &Value) -> Result<CleanupGeneration, LlmError> {
+    let text = reply
+        .get("generation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LlmError("Invalid generation reply".into()))?;
+    Ok(CleanupGeneration {
+        text: text.to_string(),
+        finished: reply["stop_reason"] == "stop",
+    })
 }
 impl transform::Generate for ModelLlm<'_> {
     fn generate(&self, content: &str, max_tokens: u32) -> Result<transform::Generation, LlmError> {
@@ -202,6 +219,16 @@ impl Llm for FixedLlm<'_> {
             .as_str()
             .unwrap_or(request.text)
             .to_string())
+    }
+
+    fn generate_checked(&self, request: &Request) -> Result<CleanupGeneration, LlmError> {
+        let text = self.generate(request)?;
+        let finished = self
+            .0
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .is_none_or(|r| r == "stop");
+        Ok(CleanupGeneration { text, finished })
     }
 }
 
@@ -873,5 +900,35 @@ mod tests {
             Some("Kafka, คลองเตย")
         );
         assert_eq!(stt_initial_prompt(&plain, "pathumma-mlx", &[]), None);
+    }
+
+    #[test]
+    fn cleanup_generation_requires_stop_reason_stop() {
+        let answer = "เช็คล็อกใน Grafana ครับ";
+        let read = |reply: Value| cleanup_generation(&reply).unwrap().finished;
+        assert!(read(json!({"generation": answer, "stop_reason": "stop"})));
+        assert!(!read(
+            json!({"generation": answer, "stop_reason": "length"})
+        ));
+        assert!(!read(
+            json!({"generation": answer, "stop_reason": "cancelled"})
+        ));
+        assert!(!read(json!({"generation": answer})));
+        assert!(cleanup_generation(&json!({"stop_reason": "stop"})).is_err());
+
+        // End-to-end through `cmd: "text"` with FixedLlm honoring `stop_reason`.
+        let inference = Inference::default();
+        let req = json!({
+            "cmd": "text",
+            "text": "วันนี้เราเช็คล็อกในกราฟาแล้วพบว่าทุกอย่างปกติดีเลยครับ",
+            "generation": "วันนี้เราเช็คล็อกใน Grafana แล้วพบว่าทุกอย่างปกติดี",
+            "stop_reason": "length",
+        });
+        let reply = handle(&req, &inference).unwrap();
+        assert_eq!(reply["guardrail_flag"], "unfinished->dict");
+        assert_eq!(
+            reply["final"],
+            "วันนี้เราเช็คล็อกใน Grafana แล้วพบว่าทุกอย่างปกติดีเลยครับ"
+        );
     }
 }

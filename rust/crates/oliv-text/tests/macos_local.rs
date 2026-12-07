@@ -159,3 +159,84 @@ fn cleanup_keeps_thai_names_as_spoken() {
     assert_eq!(result.outcome.guardrail_flag, "ok-thaiKept");
     assert_eq!(result.outcome.final_text, "restart server แล้วส่งให้คุณณัฐพงศ์");
 }
+
+#[test]
+fn cleanup_scales_max_tokens_and_rejects_length_truncated_replies() {
+    use oliv_pipeline::llm::{Generation, MAX_GENERATION_TOKENS, MAX_TOKENS, Prompt};
+    use oliv_pipeline::pipeline::UNFINISHED_FLAG;
+
+    // Short text keeps the 200-token baseline; long text scales cleanly up to 1024.
+    let short = Request {
+        prompt: Prompt::V2,
+        text: "รีสตาร์ทเซิร์ฟเวอร์",
+        hints: &[],
+    };
+    assert_eq!(short.max_tokens(), MAX_TOKENS);
+    let long_text = "วันนี้เราประชุมเรื่องเซิร์ฟเวอร์กับทีมแบ็กเอนด์ ".repeat(20);
+    let long = Request {
+        prompt: Prompt::V2,
+        text: &long_text,
+        hints: &[],
+    };
+    assert!(long.max_tokens() > 500 && long.max_tokens() <= MAX_GENERATION_TOKENS);
+    let huge_text = "ก".repeat(3000);
+    let huge = Request {
+        prompt: Prompt::V2,
+        text: &huge_text,
+        hints: &[],
+    };
+    assert_eq!(huge.max_tokens(), MAX_GENERATION_TOKENS);
+
+    struct CutOff {
+        text: &'static str,
+        finished: bool,
+    }
+    impl Llm for CutOff {
+        fn generate(&self, _: &Request) -> Result<String, LlmError> {
+            Ok(self.text.to_string())
+        }
+        fn generate_checked(&self, _: &Request) -> Result<Generation, LlmError> {
+            Ok(Generation {
+                text: self.text.to_string(),
+                finished: self.finished,
+            })
+        }
+    }
+
+    let opts = Options {
+        remove_fillers: false,
+        thai_format: false,
+        ..Options::default()
+    };
+    // Truncated by token limit without a stop marker: falls back to dict_text
+    // even when latin_gain would otherwise let the shortened text slip past guardrail.
+    let source = "วันนี้เราเช็คล็อกในกราฟาแล้วพบว่าทุกอย่างปกติดีเลยครับ";
+    let dict_expected = "วันนี้เราเช็คล็อกใน Grafana แล้วพบว่าทุกอย่างปกติดีเลยครับ";
+    let truncated = local::clean(
+        source,
+        None,
+        &opts,
+        false,
+        &CutOff {
+            text: "วันนี้เราเช็คล็อกใน Grafana แล้วพบว่าทุกอย่างปกติดี",
+            finished: false,
+        },
+    );
+    assert_eq!(truncated.outcome.guardrail_flag, UNFINISHED_FLAG);
+    assert_eq!(truncated.outcome.final_text, dict_expected);
+
+    // If the model already emitted a cleanup stop marker before hitting max_tokens,
+    // the answer itself is complete and guardrail still accepts it.
+    let ran_past_stop = local::clean(
+        source,
+        None,
+        &opts,
+        false,
+        &CutOff {
+            text: "วันนี้เราเช็คล็อกใน Grafana แล้วพบว่าทุกอย่างปกติดีเลยครับ\nIN: noise",
+            finished: false,
+        },
+    );
+    assert_eq!(ran_past_stop.outcome.guardrail_flag, "ok");
+    assert_eq!(ran_past_stop.outcome.final_text, dict_expected);
+}

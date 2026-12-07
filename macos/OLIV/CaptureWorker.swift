@@ -37,7 +37,14 @@ struct CapturedAudio {
 // Mutable capture state is confined to queue; the two read-only observations
 // and immediate output restore use AudioCapture's own locks.
 final class CaptureWorker: @unchecked Sendable {
+    /// Keep capturing briefly after key release so audio still in flight inside
+    /// the mic/Core Audio pipeline (e.g. Continuity/Bluetooth input latency) and
+    /// the final syllable when the user lifts the key slightly early are not cut.
+    /// Quick taps before the mic opens and app shutdown cancel immediately.
+    static let defaultReleaseTail: Duration = .milliseconds(200)
+
     private let queue = DispatchQueue(label: "com.oliv.capture", qos: .userInitiated)
+    private let releaseTail: Duration
     private let startCapture: (CaptureOptions, CaptureStartRequest) throws -> Void
     private let stopCapture: () -> CapturedAudio
     private let closeCapture: () -> Void
@@ -55,7 +62,7 @@ final class CaptureWorker: @unchecked Sendable {
         latestSamples(&buffer)
     }
 
-    convenience init(audio: AudioCapture) {
+    convenience init(audio: AudioCapture, releaseTail: Duration = CaptureWorker.defaultReleaseTail) {
         self.init(start: { options, request in
             if options.retryVoiceProcessing { audio.retryVoiceProcessing() }
             audio.deviceSelection = options.device
@@ -73,7 +80,8 @@ final class CaptureWorker: @unchecked Sendable {
             if audio.isRunning { _ = audio.stop() } else { audio.shutdown() }
         }, restoreOutput: { audio.restoreOutputImmediately() },
                   isDeviceLive: { audio.isDeviceLive }, startupSeconds: { audio.startupSeconds },
-                  latestSamples: { audio.copyLatestSamples(into: &$0) })
+                  latestSamples: { audio.copyLatestSamples(into: &$0) },
+                  releaseTail: releaseTail)
     }
 
     /// Hardware-free seam for exercising delayed opens and rapid releases.
@@ -82,7 +90,9 @@ final class CaptureWorker: @unchecked Sendable {
          restoreOutput: @escaping () -> Void = {},
          isDeviceLive: @escaping () -> Bool = { false },
          startupSeconds: @escaping () -> TimeInterval? = { nil },
-         latestSamples: @escaping (inout [Float]) -> (copied: Int, total: Int) = { _ in (0, 0) }) {
+         latestSamples: @escaping (inout [Float]) -> (copied: Int, total: Int) = { _ in (0, 0) },
+         releaseTail: Duration = .zero) {
+        self.releaseTail = releaseTail
         startCapture = start
         stopCapture = stop
         closeCapture = close
@@ -109,6 +119,9 @@ final class CaptureWorker: @unchecked Sendable {
     }
 
     func stop(request: CaptureStartRequest) async -> CapturedAudio {
+        if request.didStart && request.isHeld && releaseTail > .zero {
+            try? await Task.sleep(for: releaseTail)
+        }
         request.cancel()
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
@@ -146,6 +159,7 @@ final class CaptureWorker: @unchecked Sendable {
         // OutputDucker owns its lock, so restoring it does not wait on Core Audio.
         if immediate { restoreOutput() }
         queue.async { [self] in
+            activeRequest?.cancel()
             activeRequest = nil
             closeCapture()
         }

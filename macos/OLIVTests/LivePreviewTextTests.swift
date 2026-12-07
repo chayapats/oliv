@@ -141,4 +141,31 @@ final class PreviewDecodeGuardTests: XCTestCase {
         // Only checked when a text token was just added.
         XCTAssertNil(PreviewDecodeGuard.repeatStart(tokens + [ts + 60], timestampBegin: ts, span: 10))
     }
+
+    func testFullTranscriptionUsesFullDecoderWindowAndCompactCrossChunkPrompt() {
+        // Chunk 1 with no initial prompt: all 448 - 3 = 445 positions available
+        // (previously capped artificially at 448 / 2 = 224, truncating ~20 s Thai).
+        XCTAssertEqual(WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 3), 445)
+        // Live previews still respect their tighter per-audio token cap.
+        XCTAssertEqual(WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 3, previewLimit: 80), 80)
+        XCTAssertEqual(WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 400, previewLimit: 80), 48)
+
+        // Chunk 2+: keep only the trailing 64 tokens from prior chunks so ~380
+        // positions remain available for decoding the next 30 s window.
+        let prior = Array(1...300)[...]
+        let keptSubsequent = WhisperDecodeBudget.promptTokens(
+            from: prior, maxTargetPositions: 448, basePrefixCount: 3, isInitialChunk: false)
+        XCTAssertEqual(Array(keptSubsequent), Array(237...300))
+        XCTAssertEqual(
+            WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 1 + keptSubsequent.count + 3),
+            380)
+
+        // Chunk 1 with a long initial prompt keeps its leading (starred) tokens.
+        let keptInitial = WhisperDecodeBudget.promptTokens(
+            from: prior, maxTargetPositions: 448, basePrefixCount: 3, isInitialChunk: true)
+        XCTAssertEqual(Array(keptInitial), Array(1...96))
+        XCTAssertEqual(
+            WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 1 + keptInitial.count + 3),
+            348)
+    }
 }

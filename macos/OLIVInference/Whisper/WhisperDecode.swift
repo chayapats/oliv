@@ -132,7 +132,14 @@ extension WhisperModel {
             var prefix = tokenizer.buildPromptTokens(language: language, timestamps: true)
             let prompt = allTokens.dropFirst(promptReset)
             if !prompt.isEmpty, let previous = tokenizer.prevSotId {
-                prefix = [previous] + prompt.suffix(config.maxTargetPositions / 2 - 1) + prefix
+                let kept = WhisperDecodeBudget.promptTokens(
+                    from: prompt,
+                    maxTargetPositions: config.maxTargetPositions,
+                    basePrefixCount: prefix.count,
+                    isInitialChunk: seek == 0)
+                if !kept.isEmpty {
+                    prefix = [previous] + kept + prefix
+                }
             }
             var candidate: Decoded?
             for temperature: Float in fallback ? [0, 0.2, 0.4, 0.6, 0.8, 1] : [0] {
@@ -201,9 +208,12 @@ extension WhisperModel {
         mask[tokenizer.endOfTextId] = -.infinity
         let firstMask = MLXArray(mask)
         var tokens = [Int](), total: Float = 0
-        let limit = min(config.maxTargetPositions / 2, config.maxTargetPositions - prefix.count, preview?.limit ?? .max)
+        let limit = WhisperDecodeBudget.tokenLimit(
+            maxTargetPositions: config.maxTargetPositions,
+            prefixCount: prefix.count,
+            previewLimit: preview?.limit)
         var repeated = false, ended = false
-        for step in 0..<max(1, limit) {
+        for step in 0..<limit {
             var filtered = logits + (step == 0 ? firstMask : regularMask)
             filtered = timestampRules(filtered, tokens: tokens, tokenizer: tokenizer)
             try stop()
@@ -216,6 +226,7 @@ extension WhisperModel {
                 repeated = true
                 break
             }
+            if step + 1 == limit { break }
             hidden = model.decoder(tokens: MLXArray([Int32(next)]).expandedDimensions(axis: 0), startPosition: prefix.count + step, encoderHidden: encoder, caches: &caches)
             logits = model.decoder.projectToVocab(hidden[0, -1]).asType(.float32)
             eval(logits)

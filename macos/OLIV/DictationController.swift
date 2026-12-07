@@ -27,6 +27,9 @@ final class DictationController {
     private let audio: AudioCapture
     private let captureWorker: CaptureWorker
     private var captureRequest: CaptureStartRequest?
+    /// Request currently draining its post-release tail in `captureWorker.stop`;
+    /// kept so `stop(immediate:)` cancels it immediately without waiting.
+    private var stoppingRequest: CaptureStartRequest?
     private var processingTask: Task<Void, Never>?
     private let injector: TextInjector
     private var hotkey: HotkeyMonitor?
@@ -550,12 +553,13 @@ final class DictationController {
         cleanupPrewarm?.finish()
         cleanupPrewarm = nil
         stopPreview()
+        let request = captureRequest ?? stoppingRequest
+        captureRequest = nil
+        stoppingRequest = nil
+        request?.cancel()
         processingTask?.cancel()
         processingTask = nil
         dropScreenCapture()
-        let request = captureRequest
-        captureRequest = nil
-        request?.cancel()
         hotkey?.stop()
         hotkey = nil
         undoHotkey?.stop()
@@ -691,11 +695,11 @@ final class DictationController {
         guard let request = captureRequest else { return }
         // First: the final pass must not queue behind a preview.
         stopPreview()
-        request.cancel()
         captureRequest = nil
         let cleanupPrewarm = self.cleanupPrewarm
         self.cleanupPrewarm = nil
         if !request.didStart && !request.failedToStart {
+            request.cancel()
             cleanupPrewarm?.finish()
             // A quick tap cancels setup immediately. Cleanup remains serialized
             // behind the system call, but the UI can accept the next press now.
@@ -707,6 +711,7 @@ final class DictationController {
             hud?.hide()
             return
         }
+        stoppingRequest = request
         appState.status = .processing
         // Switch the SAME pill to the calm processing animation (no re-fade).
         if showHUD { hud?.show(phase: .processing) }
@@ -894,6 +899,7 @@ final class DictationController {
                 controller?.dictionarySync?.noteServerRevision(frozenRevision)
                 guard controller?.warmingGeneration == generation else { return }
                 controller?.processingTask = nil
+                controller?.stoppingRequest = nil
                 appState.status = .idle
                 appState.activeEngineID = nil
                 if let stats = frozenStats { appState.lastDictation = stats }

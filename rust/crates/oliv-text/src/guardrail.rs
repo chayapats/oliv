@@ -39,6 +39,12 @@ pub fn strip_out(generation: &str) -> String {
     strip(t).to_string()
 }
 
+/// Whether the generation already reached one of the cleanup stop markers
+/// (even if the backend kept running into a following turn until `max_tokens`).
+pub fn reached_a_stop(generation: &str) -> bool {
+    STOPS.iter().any(|s| generation.contains(s))
+}
+
 static PROTECTED_LATIN: LazyLock<HashSet<String>> = LazyLock::new(|| {
     CANONICAL_CASE
         .iter()

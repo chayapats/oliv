@@ -207,8 +207,8 @@ actor ModelRuntime {
         case "generate":
             guard let content = request["content"] as? String else { throw RuntimeError.invalidRequest }
             let maxTokens = min(max((request["max_tokens"] as? Int) ?? 200, 1), Self.maxGenerationTokens)
-            // Voice editing refuses an answer that stopped for any reason but
-            // "stop" (transform_generation in oliv-sidecar); cleanup ignores it.
+            // Both cleanup (`cleanup_generation`) and voice editing (`transform_generation`)
+            // refuse an answer that hit `max_tokens` before finishing.
             let generation = try await generate(content, maxTokens: maxTokens)
             return ["ok": true, "generation": generation.text, "stop_reason": generation.stopReason]
         case "tokenize":

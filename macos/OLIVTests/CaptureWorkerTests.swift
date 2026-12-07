@@ -297,4 +297,50 @@ final class CaptureWorkerTests: XCTestCase {
         let stale = await worker.stop(request: request)
         XCTAssertTrue(stale.samples.isEmpty)
     }
+
+    func testReleaseTailKeepsStartedRecordingOpenBrieflyBeforeStopping() async {
+        XCTAssertEqual(CaptureWorker.defaultReleaseTail, .milliseconds(200))
+        let ready = expectation(description: "capture started")
+        let stoppedAt = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
+        let heldAtStop = OSAllocatedUnfairLock<Bool>(initialState: true)
+        let request = CaptureStartRequest()
+        let worker = CaptureWorker(start: { _, _ in }, stop: {
+            stoppedAt.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+            heldAtStop.withLock { $0 = request.isHeld }
+            return CapturedAudio(samples: [0.5], stats: nil)
+        }, close: {}, releaseTail: .milliseconds(120))
+        worker.start(options: CaptureOptions(), request: request) { _ in ready.fulfill() }
+        await fulfillment(of: [ready], timeout: 2)
+
+        let releaseAt = ProcessInfo.processInfo.systemUptime
+        let stopTask = Task { await worker.stop(request: request) }
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(request.isHeld, "capture must stay armed during the post-release tail grace")
+        let captured = await stopTask.value
+        let elapsed = (stoppedAt.withLock { $0 } ?? releaseAt) - releaseAt
+        XCTAssertGreaterThanOrEqual(elapsed, 0.10, "stop should wait for the configured release tail")
+        XCTAssertFalse(heldAtStop.withLock { $0 }, "request must be cancelled once the tail finishes")
+        XCTAssertEqual(captured.samples, [0.5])
+    }
+
+    func testControllerStopAbortsReleaseTailImmediately() async {
+        let started = expectation(description: "capture started")
+        let closed = expectation(description: "shutdown closes capture")
+        let worker = CaptureWorker(start: { _, _ in started.fulfill() }, stop: {
+            CapturedAudio(samples: [0.5], stats: nil)
+        }, close: { closed.fulfill() }, releaseTail: .milliseconds(800))
+        let state = AppState()
+        let controller = DictationController(appState: state, captureWorker: worker)
+        controller.handlePress()
+        await fulfillment(of: [started], timeout: 2)
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        controller.handleRelease()
+        XCTAssertEqual(state.status, .processing)
+        controller.stop()
+        await fulfillment(of: [closed], timeout: 1)
+        let elapsed = ProcessInfo.processInfo.systemUptime - t0
+        XCTAssertLessThan(elapsed, 0.4, "controller.stop() must abort the post-release tail immediately")
+        XCTAssertEqual(state.status, .idle)
+    }
 }

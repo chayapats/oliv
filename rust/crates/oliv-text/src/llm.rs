@@ -13,6 +13,9 @@ use crate::guardrail::STOPS;
 use crate::prompts_text::{CLEANUP_V2, CLEANUP_V3, CLEANUP_V4, CLEANUP_V5};
 
 pub const MAX_TOKENS: u32 = 200;
+/// Upper bound on cleanup output tokens, matching `ModelRuntime.maxGenerationTokens`
+/// and `transform::MAX_GENERATION_TOKENS`.
+pub const MAX_GENERATION_TOKENS: u32 = 1024;
 /// Cleanup system prompt version (`OLIV_CLEANUP_PROMPT`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Prompt {
@@ -135,15 +138,46 @@ impl Request<'_> {
         )
     }
 
+    /// Output token budget for this utterance: at least `MAX_TOKENS` (200) for
+    /// short sentences, scaling up with input length to `MAX_GENERATION_TOKENS`
+    /// (1024) so long Thai/English dictations are not cut off mid-sentence.
+    pub fn max_tokens(&self) -> u32 {
+        let chars = self.text.chars().count();
+        // Gemma 4 encodes Thai/code-switched text at ~0.31-0.57 tokens/char;
+        // 2/3 tokens/char + 64 headroom keeps short inputs (<= 204 chars) at
+        // the 200-token baseline while covering long dictations cleanly.
+        let budget = ((chars * 2) / 3 + 64) as u32;
+        budget.clamp(MAX_TOKENS, MAX_GENERATION_TOKENS)
+    }
+
     /// The `/v1/chat/completions` body: greedy, thinking off, Oliv's stop list.
     pub fn body(&self) -> Value {
         json!({
             "messages": [{"role": "user", "content": self.content()}],
             "temperature": 0,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": self.max_tokens(),
             "stop": STOPS,
             "chat_template_kwargs": {"enable_thinking": false},
         })
+    }
+}
+
+/// One cleanup generation, paired with whether the model ended it itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Generation {
+    pub text: String,
+    /// True when the model stopped on its own (`stop_reason`/`finish_reason`
+    /// `"stop"`). False when cut off at `max_tokens` (`"length"`) or another
+    /// non-stop reason, meaning the tail may be missing.
+    pub finished: bool,
+}
+
+impl Generation {
+    pub fn finished(text: impl Into<String>) -> Self {
+        Generation {
+            text: text.into(),
+            finished: true,
+        }
     }
 }
 
@@ -161,6 +195,12 @@ impl std::error::Error for LlmError {}
 /// Returns the raw generation for a cleanup request.
 pub trait Llm {
     fn generate(&self, req: &Request) -> Result<String, LlmError>;
+
+    /// Like `generate`, also reporting whether the backend ended the answer
+    /// itself (`finished: false` when cut off at `max_tokens`).
+    fn generate_checked(&self, req: &Request) -> Result<Generation, LlmError> {
+        self.generate(req).map(Generation::finished)
+    }
 
     /// Whether the backend answers its health check (for `/health`).
     fn healthy(&self) -> bool {

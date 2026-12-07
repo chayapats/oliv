@@ -50,3 +50,44 @@ enum PreviewDecodeGuard {
         return nil
     }
 }
+
+/// Decoder context budget shared by full transcription and live previews.
+/// Whisper's BPE tokenizer encodes Thai at ~0.85-0.95 tokens/char (nearly 3x
+/// English density), so a 20-30 s continuous Thai utterance routinely needs
+/// 240-380 tokens in a single 30 s window — far above `maxTargetPositions / 2`
+/// (224). Keeping the previous-chunk prompt compact lets both chunk 1 and
+/// subsequent chunks use the full remaining decoder context window.
+enum WhisperDecodeBudget {
+    /// Trailing tokens kept from previous chunks as `<|startofprev|>` context.
+    /// 64 BPE tokens (~70 Thai chars, ~5 s of prior speech) preserves phrasing
+    /// continuity while leaving ~380 tokens for each subsequent 30 s window.
+    static let maxPreviousPromptTokens = 64
+    /// Leading tokens kept from an explicit/vocabulary `initialPrompt` on the
+    /// first chunk so starred vocabulary terms at the head stay intact while
+    /// still leaving ~348 tokens for decoding.
+    static let maxInitialPromptTokens = 96
+
+    /// Select the conditioning prompt tokens to place after `<|startofprev|>`.
+    static func promptTokens(
+        from prompt: ArraySlice<Int>,
+        maxTargetPositions: Int,
+        basePrefixCount: Int,
+        isInitialChunk: Bool
+    ) -> ArraySlice<Int> {
+        // Reserve 1 slot for `<|startofprev|>` and at least 1 slot to decode.
+        let hardMax = max(0, maxTargetPositions - basePrefixCount - 2)
+        let cap = min(hardMax, isInitialChunk ? maxInitialPromptTokens : maxPreviousPromptTokens)
+        guard cap > 0, !prompt.isEmpty else { return prompt.prefix(0) }
+        return isInitialChunk ? prompt.prefix(cap) : prompt.suffix(cap)
+    }
+
+    /// Maximum tokens a single 30 s decode may emit without exceeding the
+    /// decoder's positional embedding table (`0..<maxTargetPositions`).
+    static func tokenLimit(maxTargetPositions: Int, prefixCount: Int, previewLimit: Int? = nil) -> Int {
+        let remaining = max(1, maxTargetPositions - prefixCount)
+        if let previewLimit {
+            return min(remaining, max(1, previewLimit))
+        }
+        return remaining
+    }
+}
