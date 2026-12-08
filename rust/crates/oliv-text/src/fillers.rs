@@ -49,34 +49,49 @@ fn matches_at(text: &[char], i: usize, pat: &[char]) -> bool {
             .all(|(a, b)| a.to_ascii_lowercase() == *b)
 }
 
-/// Returns `(new_text, n_removed)`; byte-identical passthrough when nothing fires.
-pub fn remove_fillers(text: &str) -> (String, usize) {
-    let t: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut n = 0;
+/// Where the fillers are, as char ranges.
+fn filler_spans(t: &[char]) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
     let mut i = 0;
     while i < t.len() {
         let behind_ok = i == 0 || !is_glue(t[i - 1]);
         let hit = behind_ok
             .then(|| {
                 FILLERS.iter().find(|f| {
-                    matches_at(&t, i, f) && t.get(i + f.len()).is_none_or(|&c| !is_glue(c))
+                    matches_at(t, i, f) && t.get(i + f.len()).is_none_or(|&c| !is_glue(c))
                 })
             })
             .flatten();
         match hit {
             Some(f) => {
-                n += 1;
+                spans.push(i..i + f.len());
                 i += f.len();
             }
-            None => {
-                out.push(t[i]);
-                i += 1;
-            }
+            None => i += 1,
         }
     }
-    if n == 0 {
+    spans
+}
+
+/// The text before, between and after the fillers, in order.
+pub fn between_fillers(text: &str) -> Vec<String> {
+    let t: Vec<char> = text.chars().collect();
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for span in filler_spans(&t) {
+        pieces.push(t[at..span.start].iter().collect());
+        at = span.end;
+    }
+    pieces.push(t[at..].iter().collect());
+    pieces
+}
+
+/// Returns `(new_text, n_removed)`; byte-identical passthrough when nothing fires.
+pub fn remove_fillers(text: &str) -> (String, usize) {
+    let pieces = between_fillers(text);
+    if pieces.len() == 1 {
         return (text.to_string(), 0);
     }
-    (strip(&collapse_blanks(&out)).to_string(), n)
+    let out = pieces.concat();
+    (strip(&collapse_blanks(&out)).to_string(), pieces.len() - 1)
 }

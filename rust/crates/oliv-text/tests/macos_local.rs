@@ -240,3 +240,61 @@ fn cleanup_scales_max_tokens_and_rejects_length_truncated_replies() {
     assert_eq!(ran_past_stop.outcome.guardrail_flag, "ok");
     assert_eq!(ran_past_stop.outcome.final_text, dict_expected);
 }
+
+/// The cleanup model's answer is the text it was given.
+struct Unchanged;
+impl Llm for Unchanged {
+    fn generate(&self, request: &Request) -> Result<String, LlmError> {
+        Ok(request.text.into())
+    }
+}
+
+fn dictated(text: &str) -> String {
+    local::clean(text, Some(8.), &Options::default(), true, &Unchanged)
+        .outcome
+        .final_text
+}
+
+#[test]
+fn a_word_the_speaker_started_over_is_not_a_repeated_word() {
+    // A filler between the two: hesitation, whatever the word.
+    assert_eq!(dictated("พรุ่งนี้จะเริ่ม เอ่อ เริ่มทำได้เลย"), "พรุ่งนี้จะเริ่มเริ่มทำได้เลย");
+    assert_eq!(dictated("คือผม เอ่อ อืม ผมขอถามหน่อยครับ"), "คือผมผมขอถามหน่อยครับ");
+    // The speaker's own pronoun, with only a pause.
+    assert_eq!(dictated("ตอนนี้เรา เราต้องรีบไปก่อน"), "ตอนนี้เราเราต้องรีบไปก่อน");
+    // "Each": the count's word, then this one's.
+    assert_eq!(dictated("ผ่อนสี่งวด งวดละสามพันบาท"), "ผ่อนสี่งวดงวดละ 3000 บาท");
+    // The recogniser writes a repeated word as two, with or without a space:
+    // those are still shortened.
+    assert_eq!(dictated("ร้านอื่น อื่นก็มีขาย"), "ร้านอื่นๆก็มีขาย");
+    assert_eq!(dictated("ในประเทศต่าง ต่าง ทั่วโลก"), "ในประเทศต่างๆทั่วโลก");
+    assert_eq!(dictated("เดินไปเรื่อยเรื่อย"), "เดินไปเรื่อยๆ");
+    assert_eq!(dictated("ดีดีเลย"), "ดีๆเลย");
+    // A filler elsewhere in the sentence changes nothing for them.
+    assert_eq!(dictated("เอ่อ ร้านอื่น อื่นก็มีขาย"), "ร้านอื่นๆก็มีขาย");
+}
+
+#[test]
+fn a_number_written_as_digits_stands_apart_from_the_words_beside_it() {
+    // Two amounts with a word between them were unreadable as 20000เอ๊ะ30000.
+    assert_eq!(
+        dictated("ค่าเช่าประมาณสองหมื่น เอ๊ะ สามหมื่นบาทครับ"),
+        "ค่าเช่าประมาณ 20000 เอ๊ะ 30000 บาทครับ"
+    );
+    // The same amount reads the same whether the recogniser wrote it in
+    // digits or in words.
+    assert_eq!(dictated("ราคา 500 บาท"), "ราคา 500 บาท");
+    assert_eq!(dictated("ราคาห้าร้อยบาท"), "ราคา 500 บาท");
+    assert_eq!(
+        dictated("ลดลงยี่สิบเปอร์เซ็นต์จากปีก่อน"),
+        "ลดลง 20 เปอร์เซ็นต์จากปีก่อน"
+    );
+    assert_eq!(dictated("เจอกันสิบโมง ห้าสิบคนนะ"), "เจอกัน 10 โมง 50 คนนะ");
+    assert_eq!(dictated("ปีสองพันห้าร้อยหกสิบเก้า"), "ปี 2569");
+    assert_eq!(dictated("เวอร์ชันสองจุดสี่จุดหนึ่ง"), "เวอร์ชัน 2.4.1");
+    // Nothing to stand apart from.
+    assert_eq!(dictated("สี่สิบห้า"), "45");
+    assert_eq!(dictated("ได้ (สิบห้า) คะแนน"), "ได้ (15) คะแนน");
+    // Small counts stay words, as before.
+    assert_eq!(dictated("ซื้อมาสองสามอัน"), "ซื้อมาสองสามอัน");
+}

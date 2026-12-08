@@ -40,7 +40,11 @@ pub fn clean(
         };
     }
     let mut out = LocalOutcome::default();
+    let mut across_fillers = Default::default();
     if opts.remove_fillers && !is_blank(&t) {
+        if opts.thai_format {
+            across_fillers = crate::thai_format::words_across_fillers(&t);
+        }
         (t, out.outcome.fillers_removed) = crate::fillers::remove_fillers(&t);
     }
     let (segments, separators) = if format && !is_blank(&t) {
@@ -104,7 +108,7 @@ pub fn clean(
     };
     if opts.thai_format && !is_blank(&final_text) {
         (final_text, out.outcome.thai_format_fired) =
-            crate::thai_format::apply_thai_format(&final_text);
+            crate::thai_format::format_dictation(&final_text, &across_fillers);
     }
     out.outcome.final_text = final_text;
     out
