@@ -113,6 +113,15 @@ final class SidecarClient {
     // per-utterance ceiling; ping is a fast liveness probe.
     static let warmTimeout: TimeInterval = 120.0
     static let dictateTimeout: TimeInterval = 30.0
+    /// The ceiling for one utterance of `audioSeconds`: `dictateTimeout` up
+    /// to 20 s of audio, as before, then growing with the recording (which
+    /// may be 10 minutes long). A fixed 30 s gave up on a long dictation,
+    /// and killed the worker, while it was still being transcribed. It stays
+    /// above the worker's own limit for the same audio (`stt_timeout` in
+    /// oliv-sidecar), leaving time for a second decode and for cleanup.
+    static func dictateTimeout(audioSeconds: Double) -> TimeInterval {
+        dictateTimeout + 1.5 * max(0, audioSeconds - 20)
+    }
     static let pingTimeout: TimeInterval = 5.0
     // download is a first-run model fetch (multi-GB over the network); treat the
     // timeout as an INACTIVITY watchdog rather than a hard ceiling — readReply
@@ -372,7 +381,8 @@ final class SidecarClient {
             replacements: replacements, vocabulary: vocabulary,
             formatCommands: formatCommands, thaiFormat: thaiFormat,
             dictionary: dictionary, screenText: screenText)
-        let reply = try exchange(body, timeout: SidecarClient.dictateTimeout)
+        let reply = try exchange(body, timeout: SidecarClient.dictateTimeout(
+            audioSeconds: Double(samples.count) / 16_000))
         return DictationResult(
             raw: reply["raw"] as? String ?? "",
             final: reply["final"] as? String ?? "",

@@ -9,12 +9,25 @@ extension WhisperModel {
         let text: String
         let avgLogprob: Double
         let language: String
+        /// Every decode pass of every 30 s window, in order. Numbers only.
+        var windows: [[DecodeAttempt]] = []
+    }
+    /// One decode pass over one window: what it cost and how it was judged.
+    /// Never any text.
+    struct DecodeAttempt {
+        let temperature: Float
+        let tokens: Int
+        let avgLogprob: Double
+        let compressionRatio: Double
+        /// The pass ran out of decoder positions before the model ended it.
+        let reachedLimit: Bool
     }
     private struct Decoded {
         let tokens: [Int]
         let avgLogprob: Double
         let noSpeechProbability: Float
         let temperature: Float
+        let reachedLimit: Bool
     }
 
     /// Thrown when `shouldStop` asks a live preview to give up mid-decode.
@@ -100,6 +113,7 @@ extension WhisperModel {
         let initialCount = allTokens.count
         var promptReset = 0, seek = 0
         var scores = [Double]()
+        var windows = [[DecodeAttempt]]()
         while seek < contentFrames {
             try stop()
             let segmentSize = min(3000, contentFrames - seek)
@@ -142,15 +156,18 @@ extension WhisperModel {
                 }
             }
             var candidate: Decoded?
+            var attempts = [DecodeAttempt]()
             for temperature: Float in fallback ? [0, 0.2, 0.4, 0.6, 0.8, 1] : [0] {
                 let result = try decode(encoder: encoder, prefix: prefix, temperature: temperature, stop: stop,
                                         preview: preview.map { ($0, $0.tokenLimit(audioFrames: segmentSize)) })
                 candidate = result
-                let text = tokenizer.decode(tokens: result.tokens)
-                let compressed = try (Data(text.utf8) as NSData).compressed(using: .zlib)
-                let ratio = Double(text.utf8.count) / Double(max(1, compressed.length))
-                if (result.avgLogprob >= -1 && ratio <= 2.4) || result.noSpeechProbability > 0.6 { break }
+                let ratio = try WhisperRepetition.compressionRatio(tokenizer.decode(tokens: result.tokens))
+                attempts.append(DecodeAttempt(temperature: temperature, tokens: result.tokens.count,
+                                              avgLogprob: result.avgLogprob, compressionRatio: ratio,
+                                              reachedLimit: result.reachedLimit))
+                if (result.avgLogprob >= -1 && ratio <= WhisperRepetition.threshold) || result.noSpeechProbability > 0.6 { break }
             }
+            windows.append(attempts)
             guard let result = candidate else { break }
             if result.noSpeechProbability > 0.6 && result.avgLogprob <= -1 {
                 seek += segmentSize
@@ -186,7 +203,7 @@ extension WhisperModel {
             Memory.clearCache()
             if let preview { preview.add(decode: lap()) }
         }
-        return Transcript(text: tokenizer.decode(tokens: Array(allTokens.dropFirst(initialCount))), avgLogprob: scores.isEmpty ? -10 : scores.reduce(0, +) / Double(scores.count), language: language ?? "en")
+        return Transcript(text: tokenizer.decode(tokens: Array(allTokens.dropFirst(initialCount))), avgLogprob: scores.isEmpty ? -10 : scores.reduce(0, +) / Double(scores.count), language: language ?? "en", windows: windows)
     }
 
     /// `preview` (live previews only) bounds the decode: at most `limit`
@@ -232,7 +249,8 @@ extension WhisperModel {
             eval(logits)
         }
         preview?.encode.decoded(tokens: tokens.count, repeated: repeated, limited: !ended && !repeated)
-        return Decoded(tokens: tokens, avgLogprob: Double(total) / Double(tokens.count + 1), noSpeechProbability: noSpeech, temperature: temperature)
+        return Decoded(tokens: tokens, avgLogprob: Double(total) / Double(tokens.count + 1), noSpeechProbability: noSpeech, temperature: temperature,
+                       reachedLimit: !ended && !repeated)
     }
 
     private func timestampRules(_ logits: MLXArray, tokens: [Int], tokenizer: WhisperTokenizer) -> MLXArray {

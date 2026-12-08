@@ -184,6 +184,16 @@ actor ModelRuntime {
         }
     }
 
+    /// How the final transcription went, for measurements: windows decoded,
+    /// decode passes they took, the temperature of the answers kept, and the
+    /// windows whose kept answer ran out of decoder positions. No text.
+    static func decodeSummary(_ windows: [[WhisperModel.DecodeAttempt]]) -> [String: Any] {
+        ["windows": windows.count,
+         "passes": windows.reduce(0) { $0 + $1.count },
+         "max_temperature": Double(windows.compactMap { $0.last?.temperature }.max() ?? 0),
+         "limited": windows.filter { $0.last?.reachedLimit == true }.count]
+    }
+
     func handle(_ request: [String: Any]) async throws -> [String: Any] {
         guard let cmd = request["cmd"] as? String else { throw RuntimeError.invalidRequest }
         monitorMemoryPressure()
@@ -203,7 +213,16 @@ actor ModelRuntime {
             let model = try await loadWhisper(selected)
             let result = try model.transcribe(samples, language: request["language"] as? String,
                 initialPrompt: request["initial_prompt"] as? String, fallback: selected != "mlx-large-v3")
-            return ["ok": true, "text": result.text, "avg_logprob": result.avgLogprob, "language": result.language]
+            var reply: [String: Any] = ["ok": true, "text": result.text, "avg_logprob": result.avgLogprob,
+                                        "language": result.language, "decode": Self.decodeSummary(result.windows)]
+            if request["decode_detail"] as? Bool == true {
+                reply["decode_detail"] = result.windows.map { $0.map { attempt -> [String: Any] in
+                    ["temperature": Double(attempt.temperature), "tokens": attempt.tokens,
+                     "avg_logprob": attempt.avgLogprob, "ratio": attempt.compressionRatio,
+                     "limited": attempt.reachedLimit]
+                } }
+            }
+            return reply
         case "generate":
             guard let content = request["content"] as? String else { throw RuntimeError.invalidRequest }
             let maxTokens = min(max((request["max_tokens"] as? Int) ?? 200, 1), Self.maxGenerationTokens)

@@ -169,3 +169,57 @@ final class PreviewDecodeGuardTests: XCTestCase {
             348)
     }
 }
+
+/// The check that sends a Whisper window back for another decode pass.
+final class WhisperRepetitionTests: XCTestCase {
+    /// About 25 s of ordinary continuous Thai, nothing repeated.
+    private let thai = "วันนี้ขอสรุปงานของทีมให้ฟังสั้นๆ นะครับ เมื่อเช้าเราย้ายข้อมูลลูกค้าทั้งหมดไปไว้บนเครื่องใหม่เรียบร้อยแล้ว "
+        + "ระหว่างทางเจอปัญหาเล็กน้อยเรื่องสิทธิ์การเข้าถึงไฟล์ แต่แก้เสร็จก่อนเที่ยง ช่วงบ่ายฝ่ายออกแบบส่งหน้าจอชุดใหม่มาให้ดู "
+        + "ซึ่งโดยรวมอ่านง่ายขึ้นมาก เหลือแค่ปรับขนาดตัวอักษรบนมือถือให้ใหญ่ขึ้นอีกนิด พรุ่งนี้เราจะเริ่มทดสอบกับผู้ใช้จริงห้าคน "
+        + "แล้วเก็บความเห็นกลับมาคุยกันอีกครั้งตอนสิ้นสัปดาห์ ถ้าไม่มีอะไรติดขัดก็น่าจะเปิดให้ทุกคนใช้ได้ภายในต้นเดือนหน้าครับ"
+
+    private func utf8Ratio(_ text: String) throws -> Double {
+        let compressed = try (Data(text.utf8) as NSData).compressed(using: .zlib)
+        return Double(text.utf8.count) / Double(max(1, compressed.length))
+    }
+
+    func testCorrectLongThaiIsNotTakenForARepetitionLoop() throws {
+        XCTAssertGreaterThan(thai.unicodeScalars.count, 400)
+        // The reference's byte measure fails correct Thai of this length…
+        XCTAssertGreaterThan(try utf8Ratio(thai), WhisperRepetition.threshold)
+        // …one byte a character does not.
+        XCTAssertLessThan(try WhisperRepetition.compressionRatio(thai), 1.9)
+    }
+
+    func testARepeatedThaiPhraseIsStillCaught() throws {
+        let loop = String(repeating: "ขอบคุณที่รับชมครับ ", count: 20)
+        XCTAssertGreaterThan(try WhisperRepetition.compressionRatio(loop), 2 * WhisperRepetition.threshold)
+        // A sentence said over and over for a whole window.
+        let sentence = String(repeating: "เดี๋ยวผมส่งรายงานให้ภายในวันนี้นะครับ ", count: 9)
+        XCTAssertGreaterThan(try WhisperRepetition.compressionRatio(sentence), WhisperRepetition.threshold)
+    }
+
+    func testEnglishKeepsTheReferenceNumber() throws {
+        let english = "Please restart the staging server after lunch and watch the error rate for an hour, "
+            + "then write down what you saw and tell the team whether we can ship on Thursday."
+        XCTAssertEqual(WhisperRepetition.bytes(english), Array(english.utf8))
+        XCTAssertEqual(try WhisperRepetition.compressionRatio(english), try utf8Ratio(english))
+        let loop = String(repeating: "Thank you. ", count: 30)
+        XCTAssertGreaterThan(try WhisperRepetition.compressionRatio(loop), WhisperRepetition.threshold)
+    }
+
+    func testEachCharacterCostsOneByteAndMixedTextKeepsItsAscii() {
+        let mixed = "เช็ค log ใน Grafana"
+        let bytes = WhisperRepetition.bytes(mixed)
+        XCTAssertEqual(bytes.count, mixed.unicodeScalars.count)
+        XCTAssertEqual(bytes.filter { $0 < 128 }, Array(" log  Grafana".utf8))
+        // เ ช ็ ค, then ใ น: six different Thai characters, numbered as they appear.
+        XCTAssertEqual(bytes.filter { $0 >= 128 }, [128, 129, 130, 131, 132, 133])
+    }
+
+    func testAScriptWithTooManyCharactersKeepsUtf8() {
+        let many = String(String.UnicodeScalarView((0..<200).compactMap { Unicode.Scalar(0x4E00 + $0) }))
+        XCTAssertEqual(WhisperRepetition.bytes(many), Array(many.utf8))
+    }
+}
+

@@ -91,3 +91,46 @@ enum WhisperDecodeBudget {
         return remaining
     }
 }
+
+/// Whisper decodes a window again, at a higher temperature, when its text
+/// looks like a repetition loop: the text is more than 2.4 times its DEFLATE
+/// size. The reference measures UTF-8 bytes, a rule tuned on English, where a
+/// letter is one byte. A Thai letter is three bytes and two of them hardly
+/// change, so correct Thai crosses 2.4 by its length alone from about 240
+/// characters (about 20 s of continuous speech): every such window was decoded
+/// six times and the last, sampled at temperature 1, was kept.
+///
+/// Here a character costs one byte in any script, so 2.4 means in Thai what
+/// it means in English. ASCII text gives exactly the reference's number.
+enum WhisperRepetition {
+    static let threshold = 2.4
+
+    /// ASCII as it is; each other character one byte, numbered in the order
+    /// it first appears. A text with more than 128 different non-ASCII
+    /// characters keeps its UTF-8 bytes, as before.
+    static func bytes(_ text: String) -> [UInt8] {
+        var codes = [Unicode.Scalar: UInt8]()
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.unicodeScalars {
+            if scalar.isASCII {
+                bytes.append(UInt8(scalar.value))
+            } else if let code = codes[scalar] {
+                bytes.append(code)
+            } else if codes.count < 128 {
+                let code = UInt8(128 + codes.count)
+                codes[scalar] = code
+                bytes.append(code)
+            } else {
+                return Array(text.utf8)
+            }
+        }
+        return bytes
+    }
+
+    static func compressionRatio(_ text: String) throws -> Double {
+        let bytes = bytes(text)
+        let compressed = try (Data(bytes) as NSData).compressed(using: .zlib)
+        return Double(bytes.count) / Double(max(1, compressed.length))
+    }
+}

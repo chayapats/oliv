@@ -163,10 +163,23 @@ fn transform_reply(request: &Value, model: &dyn transform::Generate) -> Result<V
     Ok(reply)
 }
 
+/// How long one transcription of `audio_seconds` of audio may take before it
+/// is given up on. Up to 20 s of audio it is 30 s, as it always was; past that
+/// it grows with the recording, which may be `audio::MAX_SAMPLES` (600 s)
+/// long. A fixed 30 s dropped long dictations whose decode was still running.
+/// `None` is audio read from a file by the helper: its length is not known
+/// here, so it gets the limit of the longest recording.
+fn stt_timeout(audio_seconds: Option<f64>) -> Duration {
+    let longest = (audio::MAX_SAMPLES / audio::RATE) as f64;
+    let seconds = audio_seconds.unwrap_or(longest).clamp(0.0, longest);
+    Duration::from_secs_f64(30.0 + (seconds - 20.0).max(0.0))
+}
+
 struct ModelStt<'a> {
     inference: &'a Inference,
     request: &'a Value,
     engine: &'a str,
+    timeout: Duration,
 }
 impl Stt for ModelStt<'_> {
     fn transcribe(
@@ -191,7 +204,7 @@ impl Stt for ModelStt<'_> {
         }
         let reply = self
             .inference
-            .request(body, Duration::from_secs(30), &self.request["id"])?;
+            .request(body, self.timeout, &self.request["id"])?;
         Ok(Transcript {
             text: reply["text"]
                 .as_str()
@@ -411,6 +424,7 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
                 inference,
                 request,
                 engine,
+                timeout: stt_timeout(duration),
             };
             let start = Instant::now();
             // Evaluation replay of an earlier decode of this same audio. The app
@@ -900,6 +914,21 @@ mod tests {
             Some("Kafka, คลองเตย")
         );
         assert_eq!(stt_initial_prompt(&plain, "pathumma-mlx", &[]), None);
+    }
+
+    #[test]
+    fn a_long_recording_gets_longer_to_transcribe() {
+        // Short dictations keep the 30 s they always had.
+        for seconds in [0.0, 4.0, 20.0] {
+            assert_eq!(stt_timeout(Some(seconds)), Duration::from_secs(30));
+        }
+        assert_eq!(stt_timeout(Some(51.5)), Duration::from_secs_f64(61.5));
+        assert_eq!(stt_timeout(Some(129.0)), Duration::from_secs(139));
+        // The longest recording the app makes, and audio of unknown length.
+        assert_eq!(stt_timeout(Some(600.0)), Duration::from_secs(610));
+        assert_eq!(stt_timeout(Some(9_999.0)), Duration::from_secs(610));
+        assert_eq!(stt_timeout(None), Duration::from_secs(610));
+        assert_eq!(stt_timeout(Some(f64::NAN)), Duration::from_secs(30));
     }
 
     #[test]
