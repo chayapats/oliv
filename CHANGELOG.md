@@ -89,6 +89,10 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   digits now stands apart from the words beside it (ราคา 500 บาท, not
   ราคา500บาท), and a word you start over (ผม เอ่อ ผม…, เรา เรา…) is no
   longer shortened to ผมๆ.
+- **Numbers after ที่, and millions with a decimal, come out right on the
+  Mac.** "วันที่สามสิบเอ็ด" is the 31st (it came out as "วันที่สาม 11"), an
+  amount after "อยู่ที่" keeps its first digit, "สองจุดแปดล้านบาท" is
+  2.8 ล้านบาท, and "3 ล้าน" or "หลายร้อย" are left as you said them.
 
 ## [0.2.2] — 2026-10-28
 - **Your Dictionary understands Thai spellings.** Thai names and terms in your

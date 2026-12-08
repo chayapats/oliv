@@ -37,6 +37,13 @@ const NUMERAL_WORDS: [&str; 18] = [
     "ล้าน",
 ];
 const DOT: &str = "จุด";
+const AT: &str = "ที่";
+/// What a decimal is counted in: `สองจุดแปดล้าน` is 2.8 ล้าน.
+const SCALES: [&str; 4] = ["พัน", "หมื่น", "แสน", "ล้าน"];
+/// A number word that can stand alone as an amount in words.
+const ROUND: [&str; 6] = ["สิบ", "ร้อย", "พัน", "หมื่น", "แสน", "ล้าน"];
+/// After these a round number is an amount in words: `หลายร้อย`, `เป็นล้าน`.
+const VAGUE: [&str; 4] = ["หลาย", "เป็น", "นับ", "กี่"];
 const MAI_YAMOK: &str = "ๆ";
 const MAX_NUM_RUN: usize = 40;
 
@@ -145,7 +152,31 @@ fn write_number(out: &mut Vec<String>, digits: String, next: Option<&String>, ap
     }
 }
 
+/// Gives a number after `ที่` its first word back: the tokenizer knows
+/// `ที่สาม` as a word, so it reads `วันที่สามสิบเอ็ด` as `ที่สาม` and `สิบเอ็ด`.
+fn split_at(tokens: Vec<String>) -> Vec<String> {
+    let numeral = |t: Option<&String>| t.is_some_and(|t| numeral_value(t).is_some());
+    let mut out = Vec::with_capacity(tokens.len() + 1);
+    for (i, tok) in tokens.iter().enumerate() {
+        let goes_on = numeral(tokens.get(i + 1))
+            || (tokens.get(i + 1).is_some_and(|t| t == DOT) && numeral(tokens.get(i + 2)));
+        match tok.strip_prefix(AT) {
+            Some(rest) if goes_on && numeral_value(rest).is_some() => {
+                out.push(AT.to_string());
+                out.push(rest.to_string());
+            }
+            _ => out.push(tok.clone()),
+        }
+    }
+    out
+}
+
+/// `apart`: the text is a dictation. Its digits stand apart from the words
+/// beside them, a number after `ที่` is read whole, a decimal keeps the word it
+/// is counted in (`2.8 ล้าน`), and a round number after a written number or
+/// after `หลาย` stays a word (`3 ล้าน`, `หลายร้อย`).
 fn convert_numbers(tokens: Vec<String>, apart: bool) -> (Vec<String>, usize) {
+    let tokens = if apart { split_at(tokens) } else { tokens };
     let n = tokens.len();
     let is_num: Vec<bool> = tokens.iter().map(|t| numeral_value(t).is_some()).collect();
     let is_dot: Vec<bool> = tokens.iter().map(|t| t == DOT).collect();
@@ -166,13 +197,34 @@ fn convert_numbers(tokens: Vec<String>, apart: bool) -> (Vec<String>, usize) {
                 break;
             }
         }
+        let has_dot = is_dot[i..end].iter().any(|&d| d);
+        if apart
+            && has_dot
+            && !is_dot[end - 2]
+            && SCALES.contains(&tokens[end - 1].as_str())
+            && !tokens.get(end).is_some_and(|t| numeral_value(t).is_some())
+        {
+            end -= 1;
+        }
         let run = &tokens[i..end];
+        let before = out.iter().rev().find(|t: &&String| !t.trim().is_empty());
+        let in_words = apart
+            && end - i == 1
+            && ROUND.contains(&tokens[i].as_str())
+            && before.is_some_and(|t| {
+                t.ends_with(|c: char| c.is_ascii_digit()) || VAGUE.contains(&t.as_str())
+            });
+        if in_words {
+            out.extend_from_slice(run);
+            i = end;
+            continue;
+        }
         if end - i > MAX_NUM_RUN {
             out.extend_from_slice(run);
             i = end;
             continue;
         }
-        if is_dot[i..end].iter().any(|&d| d) {
+        if has_dot {
             let mut segments: Vec<Vec<&str>> = vec![Vec::new()];
             for k in i..end {
                 if is_dot[k] {
@@ -236,4 +288,52 @@ pub fn apply_thai_format(text: &str) -> (String, usize) {
 /// digits stands apart from the words beside it.
 pub fn format_dictation(text: &str, across_fillers: &HashSet<String>) -> (String, usize) {
     format(text, Some(across_fillers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dictated(text: &str) -> String {
+        format_dictation(text, &HashSet::new()).0
+    }
+
+    #[test]
+    fn a_number_after_at_is_read_whole() {
+        assert_eq!(
+            dictated("งานเลี้ยงจัดวันที่สามสิบเอ็ดมีนาคม"),
+            "งานเลี้ยงจัดวันที่ 31 มีนาคม"
+        );
+        assert_eq!(dictated("ห้องพักอยู่ชั้นที่สี่สิบ"), "ห้องพักอยู่ชั้นที่ 40");
+        assert_eq!(dictated("ตั๋วราคาอยู่ที่สองร้อยบาท"), "ตั๋วราคาอยู่ที่ 200 บาท");
+        // An ordinal on its own is a word.
+        assert_eq!(dictated("เขาเข้าเส้นชัยเป็นคนที่สาม"), "เขาเข้าเส้นชัยเป็นคนที่สาม");
+    }
+
+    #[test]
+    fn a_decimal_keeps_the_word_it_is_counted_in() {
+        assert_eq!(dictated("กำไรปีนี้อยู่ที่สองจุดแปดล้านบาท"), "กำไรปีนี้อยู่ที่ 2.8 ล้านบาท");
+        assert_eq!(dictated("ขายได้หนึ่งจุดสี่ห้าล้านชิ้น"), "ขายได้ 1.45 ล้านชิ้น");
+        assert_eq!(dictated("ผู้ชมสิบสองจุดห้าล้านคน"), "ผู้ชม 12.5 ล้านคน");
+        assert_eq!(dictated("ค่าแรงสองจุดห้าแสนบาท"), "ค่าแรง 2.5 แสนบาท");
+        assert_eq!(dictated("เร็วขึ้นสองจุดห้าเท่า"), "เร็วขึ้น 2.5 เท่า");
+        assert_eq!(dictated("ประมาณสองล้านห้าแสนบาท"), "ประมาณ 2500000 บาท");
+    }
+
+    #[test]
+    fn a_round_number_can_be_an_amount_in_words() {
+        // Already written by the recogniser: the count's word is not a number.
+        assert_eq!(dictated("เงินเดือนรวม 3 ล้านบาท"), "เงินเดือนรวม 3 ล้านบาท");
+        assert_eq!(dictated("ต้นทุน 1.45 ล้านบาท"), "ต้นทุน 1.45 ล้านบาท");
+        assert_eq!(dictated("มีคนมาหลายร้อยคน"), "มีคนมาหลายร้อยคน");
+        assert_eq!(dictated("เสียหายเป็นล้าน"), "เสียหายเป็นล้าน");
+        assert_eq!(dictated("เชิญแขกมาร้อยคน"), "เชิญแขกมา 100 คน");
+        assert_eq!(dictated("รับประกันร้อยเปอร์เซ็นต์"), "รับประกัน 100 เปอร์เซ็นต์");
+    }
+
+    #[test]
+    fn text_that_is_not_a_dictation_is_formatted_as_before() {
+        assert_eq!(apply_thai_format("วันที่สามสิบเอ็ด").0, "วันที่สาม11");
+        assert_eq!(apply_thai_format("สองจุดห้าแสน").0, "2.500000");
+    }
 }
