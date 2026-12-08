@@ -168,6 +168,49 @@ final class PreviewDecodeGuardTests: XCTestCase {
             WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 1 + keptInitial.count + 3),
             348)
     }
+
+    func testAnAnswerThatFillsTheDecoderHasRunOutOfPositions() {
+        // The model writes its end of text at the last of the 448 positions,
+        // after 444 tokens in a first window and 379 in a later one.
+        XCTAssertTrue(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 3, tokens: 444))
+        XCTAssertTrue(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 68, tokens: 379))
+        XCTAssertTrue(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 3, tokens: 445))
+        // One token fewer and the ending is the speaker's.
+        XCTAssertFalse(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 3, tokens: 443))
+        XCTAssertFalse(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 68, tokens: 378))
+    }
+
+    func testAWindowThatRanOutIsDecodedAgainShorterAndEndsInAPause() {
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(3000), 2000)
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(2000), 1333)
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(600), WhisperDecodeBudget.shortestSpan)
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(WhisperDecodeBudget.shortestSpan), WhisperDecodeBudget.shortestSpan)
+
+        // Five seconds of speech with a 0.3 s pause from 3.0 s: the window ends inside it.
+        var levels = [Float](repeating: 1, count: 500)
+        for frame in 300..<330 { levels[frame] = 0 }
+        XCTAssertTrue((300..<330).contains(WhisperDecodeBudget.quietest(levels)))
+        // A dip shorter than a fifth of a second loses to a real pause.
+        for frame in 100..<105 { levels[frame] = -1 }
+        XCTAssertTrue((300..<330).contains(WhisperDecodeBudget.quietest(levels)))
+        // Too little audio to look for a pause in: all of it.
+        XCTAssertEqual(WhisperDecodeBudget.quietest([1, 1, 1]), 3)
+    }
+
+    func testTheLastWindowIsNotLeftTooShortToTranscribe() {
+        // What is left fits one window: all of it.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 2900, span: 3000), 2900)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3000, span: 3000), 3000)
+        // 30.36 s: a full window would leave 0.36 s, so this one stops by 25.36 s.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3036, span: 3000), 2536)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3499, span: 3000), 2999)
+        // 5 s or more would be left: a full window, as before.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3500, span: 3000), 3000)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 9000, span: 3000), 3000)
+        // The same after windows were shortened.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 2100, span: 2000), 1600)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 800, span: 500), 400)
+    }
 }
 
 /// The check that sends a Whisper window back for another decode pass.

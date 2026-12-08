@@ -77,7 +77,10 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   different each time, and past about 50 seconds could end with nothing typed.
   It is now transcribed once: a two-minute dictation that took over a minute
   and a half takes about 20 seconds on an M4 Pro, and dictations of several
-  minutes get the time they need. On-device engines on the Mac.
+  minutes get the time they need. Half a minute of fast speech without a
+  pause no longer loses the words at its end, and a dictation that stops just
+  past 30 seconds or a minute no longer ends in words you never said.
+  On-device engines on the Mac.
 - **Thai numbers and repeated words read better.** A number OLIV writes in
   digits now stands apart from the words beside it (ราคา 500 บาท, not
   ราคา500บาท), and a word you start over (ผม เอ่อ ผม…, เรา เรา…) is no

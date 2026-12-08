@@ -185,13 +185,16 @@ actor ModelRuntime {
     }
 
     /// How the final transcription went, for measurements: windows decoded,
-    /// decode passes they took, the temperature of the answers kept, and the
-    /// windows whose kept answer ran out of decoder positions. No text.
+    /// decode passes they took, the temperature of the answers kept, the
+    /// windows whose kept answer ran out of decoder positions, and the windows
+    /// that held no speech. No text.
     static func decodeSummary(_ windows: [[WhisperModel.DecodeAttempt]]) -> [String: Any] {
-        ["windows": windows.count,
-         "passes": windows.reduce(0) { $0 + $1.count },
-         "max_temperature": Double(windows.compactMap { $0.last?.temperature }.max() ?? 0),
-         "limited": windows.filter { $0.last?.reachedLimit == true }.count]
+        let kept = windows.compactMap(\.last).filter { !$0.discarded }
+        return ["windows": windows.count,
+                "passes": windows.reduce(0) { $0 + $1.count },
+                "max_temperature": Double(kept.map(\.temperature).max() ?? 0),
+                "limited": kept.filter(\.reachedLimit).count,
+                "silent": windows.count - kept.count]
     }
 
     func handle(_ request: [String: Any]) async throws -> [String: Any] {
@@ -219,7 +222,8 @@ actor ModelRuntime {
                 reply["decode_detail"] = result.windows.map { $0.map { attempt -> [String: Any] in
                     ["temperature": Double(attempt.temperature), "tokens": attempt.tokens,
                      "avg_logprob": attempt.avgLogprob, "ratio": attempt.compressionRatio,
-                     "limited": attempt.reachedLimit]
+                     "limited": attempt.reachedLimit, "seconds": attempt.audioSeconds,
+                     "discarded": attempt.discarded]
                 } }
             }
             return reply

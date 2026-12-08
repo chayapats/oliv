@@ -3,8 +3,9 @@
 //! Each clip is decoded several times by the recogniser alone, then dictated
 //! once through the sidecar as the Mac app does. Per clip: whether the
 //! decodes agree, how long they took, the decode passes its 30 s windows
-//! needed, the character error rate against the reference, and whether the
-//! reference's closing words are there. Transcripts go only to `--out`.
+//! needed, the character error rate against the reference, whether the
+//! reference's closing words are there, and the longest stretch of the
+//! reference that is missing anywhere. Transcripts go only to `--out`.
 use crate::{Result, captured_pcm, metrics, worker::Worker, write_json};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -53,6 +54,48 @@ fn ends_with(text: &str, tail: &str) -> bool {
         let end = text.len() - after;
         3 * metrics::distance(&tail, &text[end - tail.len()..end]) <= tail.len()
     })
+}
+
+/// Letters in a row, about two Thai words: more than a misheard word drops.
+const STRETCH: usize = 10;
+
+/// The longest run of the reference's letters that `text` has nothing for: a
+/// stretch the recogniser skipped, wherever it is. The closing words alone
+/// do not show a window that stopped short of its end.
+fn longest_missing(reference: &str, text: &str) -> usize {
+    let (reference, text) = (letters(reference), letters(text));
+    let width = text.len() + 1;
+    // Edit distances of every pair of prefixes, kept to walk the alignment back.
+    let mut cost = vec![0u32; (reference.len() + 1) * width];
+    for (j, first) in cost[..width].iter_mut().enumerate() {
+        *first = j as u32;
+    }
+    let differ = |i: usize, j: usize| u32::from(reference[i - 1] != text[j - 1]);
+    for i in 1..=reference.len() {
+        cost[i * width] = i as u32;
+        for j in 1..width {
+            cost[i * width + j] = (cost[(i - 1) * width + j - 1] + differ(i, j))
+                .min(cost[(i - 1) * width + j] + 1)
+                .min(cost[i * width + j - 1] + 1);
+        }
+    }
+    // Of the alignments that cost the same, take the one that keeps a missing
+    // stretch in one piece: a letter inside it often matches one beside it.
+    let (mut i, mut j, mut run, mut longest) = (reference.len(), text.len(), 0, 0);
+    while i > 0 {
+        let here = cost[i * width + j];
+        let skipped = here == cost[(i - 1) * width + j] + 1;
+        let paired = j > 0 && here == cost[(i - 1) * width + j - 1] + differ(i, j);
+        if skipped && (run > 0 || !paired) {
+            (i, run) = (i - 1, run + 1);
+            longest = longest.max(run);
+        } else if paired {
+            (i, j, run) = (i - 1, j - 1, 0);
+        } else {
+            j -= 1;
+        }
+    }
+    longest
 }
 
 fn tail_of(row: &Value, reference: &str) -> String {
@@ -139,8 +182,12 @@ pub fn run(args: Args) -> Result<()> {
         let identical = texts.iter().all(|t| *t == texts[0]);
         let errors: Vec<f64> = texts.iter().map(|t| cer(&clip.reference, t)).collect();
         let tails: Vec<bool> = texts.iter().map(|t| ends_with(t, &clip.tail)).collect();
+        let missing: Vec<usize> = texts
+            .iter()
+            .map(|t| longest_missing(&clip.reference, t))
+            .collect();
         println!(
-            "{}: {seconds:.1} s; {} decodes {}; {:.1}-{:.1} s; CER {:.3}-{:.3}; ending in {}/{}; passes {} for {} windows",
+            "{}: {seconds:.1} s; {} decodes {}; {:.1}-{:.1} s; CER {:.3}-{:.3}; ending in {}/{}; longest stretch missing {} letters; passes {} for {} windows",
             clip.id,
             texts.len(),
             if identical { "identical" } else { "DIFFER" },
@@ -150,13 +197,14 @@ pub fn run(args: Args) -> Result<()> {
             errors.iter().copied().fold(0.0, f64::max),
             tails.iter().filter(|t| **t).count(),
             tails.len(),
+            missing.iter().max().unwrap_or(&0),
             decodes[0]["passes"],
             decodes[0]["windows"],
         );
         rows.push(
             json!({"id":clip.id,"seconds":seconds,"reference":clip.reference,
             "decodes":{"identical":identical,"seconds":times,"cer":errors,"ending":tails,
-                "decode":decodes,"texts":texts}}),
+                "longest_missing":missing,"decode":decodes,"texts":texts}}),
         );
     }
     drop(recogniser);
@@ -202,6 +250,7 @@ pub fn run(args: Args) -> Result<()> {
                 );
                 json!({"ok":true,"seconds":took,"t_stt":reply["t_stt"],"t_cleanup":reply["t_cleanup"],
                     "cer":cer(&clip.reference, raw),"ending":ends_with(text, &clip.tail),
+                    "longest_missing":longest_missing(&clip.reference, raw),
                     "llm_ran":reply["llm_ran"],"guardrail_flag":reply["guardrail_flag"],
                     "raw":raw,"final":text})
             }
@@ -218,10 +267,13 @@ pub fn run(args: Args) -> Result<()> {
     let summary = json!({"clips":rows.len(),
         "decodes_identical":count(&|r| r["decodes"]["identical"] == true),
         "decodes_with_the_ending":count(&|r| r["decodes"]["ending"].as_array().is_some_and(|a| a.iter().all(|e| *e == true))),
+        "decodes_missing_a_stretch":count(&|r| r["decodes"]["longest_missing"].as_array().is_some_and(|a| a.iter().any(|n| n.as_u64().unwrap_or(0) >= STRETCH as u64))),
         "windows_decoded_again":count(&|r| r["decodes"]["decode"].as_array().is_some_and(|a| a.iter().any(|d| d["passes"] != d["windows"]))),
         "windows_cut_at_the_limit":count(&|r| r["decodes"]["decode"].as_array().is_some_and(|a| a.iter().any(|d| d["limited"].as_u64().unwrap_or(0) > 0))),
+        "windows_without_speech":count(&|r| r["decodes"]["decode"].as_array().is_some_and(|a| a.iter().any(|d| d["silent"].as_u64().unwrap_or(0) > 0))),
         "dictations_with_text":count(&|r| r["dictation"]["ok"] == true),
-        "dictations_with_the_ending":count(&|r| r["dictation"]["ending"] == true)});
+        "dictations_with_the_ending":count(&|r| r["dictation"]["ending"] == true),
+        "dictations_missing_a_stretch":count(&|r| r["dictation"]["longest_missing"].as_u64().unwrap_or(0) >= STRETCH as u64)});
     println!("{summary}");
     write_json(
         &args.out,
@@ -252,6 +304,29 @@ mod tests {
         assert!(!ends_with(&long, "ขอบคุณทุกคน"));
         assert!(!ends_with("", "ครับ"));
         assert!(!ends_with("ครับ", ""));
+    }
+
+    #[test]
+    fn a_stretch_missing_from_the_middle_is_measured() {
+        let said = "เมื่อวานฝนตกหนักทั้งคืน น้ำท่วมซอยหน้าบ้านจนรถออกไม่ได้ แล้วตอนเช้าถนนก็แห้งสนิทครับ";
+        assert_eq!(longest_missing(said, said), 0);
+        // A misheard letter and different spacing are not a missing stretch.
+        assert_eq!(
+            longest_missing(said, &said.replace("สนิท", "สนิด").replace(' ', "")),
+            0
+        );
+        // The middle sentence never came back, though the ending did.
+        let skipped = "เมื่อวานฝนตกหนักทั้งคืน แล้วตอนเช้าถนนก็แห้งสนิทครับ";
+        assert!(ends_with(skipped, "ถนนก็แห้งสนิทครับ"));
+        assert_eq!(
+            longest_missing(said, skipped),
+            letters("น้ำท่วมซอยหน้าบ้านจนรถออกไม่ได้").len()
+        );
+        assert!(longest_missing(said, skipped) >= STRETCH);
+        // Words the speaker never said do not count.
+        assert_eq!(longest_missing(said, &format!("{said} ขอบคุณครับ")), 0);
+        assert_eq!(longest_missing("", said), 0);
+        assert_eq!(longest_missing(said, ""), letters(said).len());
     }
 
     #[test]

@@ -90,6 +90,47 @@ enum WhisperDecodeBudget {
         }
         return remaining
     }
+
+    /// The model ends its text at the last decoder position whatever is still
+    /// unsaid: every sequence it was trained on fits. An answer that long has
+    /// run out of positions, not of speech, and the rest of its window was
+    /// never written.
+    static func ranOut(maxTargetPositions: Int, prefixCount: Int, tokens: Int) -> Bool {
+        prefixCount + tokens + 1 >= maxTargetPositions
+    }
+
+    /// A window that ran out of positions with no timestamp to resume from is
+    /// decoded again over two thirds of the audio, and the windows after it
+    /// stay that short: the speaker is that fast. Never under 5 s.
+    static let shortestSpan = 500
+    static func shorterSpan(_ frames: Int) -> Int { max(shortestSpan, frames * 2 / 3) }
+
+    /// The last window of a recording is at least this long, 5 s: the window
+    /// before it ends early instead. Left on its own after a full window, a
+    /// tail under 2 s was decoded again or answered with noise in 15 of 60
+    /// recordings cut 0.3 to 2 s past the half minute, 8 of 12 at 0.3 s.
+    static let shortestTail = 500
+
+    /// The most frames the next window may take, `left` frames from the end
+    /// of the recording, when windows take `span`.
+    static func mostFrames(left: Int, span: Int) -> Int {
+        guard left > span else { return left }
+        return min(span, max(left - shortestTail, left / 2))
+    }
+
+    /// Where a window shorter than 30 s stops, so that it stops in a pause and
+    /// not in a word: the middle of the quietest fifth of a second among
+    /// `levels`, one loudness per frame of the window's last quarter.
+    static func quietest(_ levels: [Float], run: Int = 20) -> Int {
+        guard run > 0, levels.count > run else { return levels.count }
+        var sum = levels[0..<run].reduce(0, +)
+        var least = sum, start = 0
+        for end in run..<levels.count {
+            sum += levels[end] - levels[end - run]
+            if sum < least { (least, start) = (sum, end - run + 1) }
+        }
+        return start + run / 2
+    }
 }
 
 /// Whisper decodes a window again, at a higher temperature, when its text

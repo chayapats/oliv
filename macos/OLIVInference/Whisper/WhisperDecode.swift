@@ -19,8 +19,12 @@ extension WhisperModel {
         let tokens: Int
         let avgLogprob: Double
         let compressionRatio: Double
-        /// The pass ran out of decoder positions before the model ended it.
+        /// The pass ran out of decoder positions (see `WhisperDecodeBudget.ranOut`).
         let reachedLimit: Bool
+        /// Seconds of audio the pass was given.
+        let audioSeconds: Double
+        /// The answer was not used: its window held no speech.
+        var discarded = false
     }
     private struct Decoded {
         let tokens: [Int]
@@ -114,9 +118,13 @@ extension WhisperModel {
         var promptReset = 0, seek = 0
         var scores = [Double]()
         var windows = [[DecodeAttempt]]()
+        // Frames a window takes, and the passes over this stretch of audio that
+        // were thrown away for a shorter window (`WhisperDecodeBudget.shorterSpan`).
+        var span = 3000
+        var thrownAway = [DecodeAttempt]()
         while seek < contentFrames {
             try stop()
-            let segmentSize = min(3000, contentFrames - seek)
+            let segmentSize = preview == nil ? windowFrames(mel, from: seek, to: contentFrames, span: span) : min(3000, contentFrames - seek)
             var features = mel[seek..<(seek + segmentSize)]
             let window = preview.map { $0.frames(content: segmentSize) } ?? 3000
             if segmentSize < window { features = MLX.padded(features, widths: [.init((0, window - segmentSize)), .init((0, 0))]) }
@@ -156,7 +164,12 @@ extension WhisperModel {
                 }
             }
             var candidate: Decoded?
-            var attempts = [DecodeAttempt]()
+            var attempts = thrownAway
+            thrownAway = []
+            // Whether an answer passed the check that ends the retries, and
+            // whether the first one said one thing over and over until the
+            // decoder was full.
+            var sound = false, runaway = false
             for temperature: Float in fallback ? [0, 0.2, 0.4, 0.6, 0.8, 1] : [0] {
                 let result = try decode(encoder: encoder, prefix: prefix, temperature: temperature, stop: stop,
                                         preview: preview.map { ($0, $0.tokenLimit(audioFrames: segmentSize)) })
@@ -164,19 +177,38 @@ extension WhisperModel {
                 let ratio = try WhisperRepetition.compressionRatio(tokenizer.decode(tokens: result.tokens))
                 attempts.append(DecodeAttempt(temperature: temperature, tokens: result.tokens.count,
                                               avgLogprob: result.avgLogprob, compressionRatio: ratio,
-                                              reachedLimit: result.reachedLimit))
-                if (result.avgLogprob >= -1 && ratio <= WhisperRepetition.threshold) || result.noSpeechProbability > 0.6 { break }
+                                              reachedLimit: result.reachedLimit,
+                                              audioSeconds: Double(segmentSize) / 100))
+                sound = result.avgLogprob >= -1 && ratio <= WhisperRepetition.threshold
+                if temperature == 0 { runaway = result.reachedLimit && !sound }
+                if sound || result.noSpeechProbability > 0.6 { break }
             }
-            windows.append(attempts)
             guard let result = candidate else { break }
-            if result.noSpeechProbability > 0.6 && result.avgLogprob <= -1 {
+            // No speech in this window. The second test stands in for the
+            // first on a model whose no-speech probability is always zero:
+            // over silence after the last words it repeats a phrase from the
+            // text before, and the retries then answer with noise.
+            let silent = (result.noSpeechProbability > 0.6 && result.avgLogprob <= -1)
+                || (runaway && !sound && preview == nil)
+            let tokens = result.tokens
+            let singleEnding = tokens.count >= 2 && tokens[tokens.count - 2] < tokenizer.timestampBeginId && tokens.last! >= tokenizer.timestampBeginId
+            let boundaries = (1..<max(1, tokens.count)).filter { tokens[$0 - 1] >= tokenizer.timestampBeginId && tokens[$0] >= tokenizer.timestampBeginId }
+            // More speech in this window than the decoder has positions for, and
+            // no timestamp to pick it up from: the text stops short of the
+            // window's end. Decode less audio instead of skipping what is left.
+            if sound, result.reachedLimit, boundaries.isEmpty, preview == nil, segmentSize > WhisperDecodeBudget.shortestSpan {
+                span = WhisperDecodeBudget.shorterSpan(segmentSize)
+                thrownAway = attempts
+                Memory.clearCache()
+                continue
+            }
+            if silent { attempts[attempts.count - 1].discarded = true }
+            windows.append(attempts)
+            if silent {
                 seek += segmentSize
                 if let preview { preview.add(decode: lap()) }
                 continue
             }
-            let tokens = result.tokens
-            let singleEnding = tokens.count >= 2 && tokens[tokens.count - 2] < tokenizer.timestampBeginId && tokens.last! >= tokenizer.timestampBeginId
-            let boundaries = (1..<max(1, tokens.count)).filter { tokens[$0 - 1] >= tokenizer.timestampBeginId && tokens[$0] >= tokenizer.timestampBeginId }
             var accepted = [Int]()
             if !boundaries.isEmpty {
                 var last = 0
@@ -204,6 +236,20 @@ extension WhisperModel {
             if let preview { preview.add(decode: lap()) }
         }
         return Transcript(text: tokenizer.decode(tokens: Array(allTokens.dropFirst(initialCount))), avgLogprob: scores.isEmpty ? -10 : scores.reduce(0, +) / Double(scores.count), language: language ?? "en", windows: windows)
+    }
+
+    /// Frames of audio the window at `seek` takes: what is left when it fits,
+    /// else `span` (30 s unless a window ran out of positions), or less so
+    /// that the last window is not too short to transcribe
+    /// (`WhisperDecodeBudget.shortestTail`). A window shorter than 30 s ends
+    /// in a pause.
+    private func windowFrames(_ mel: MLXArray, from seek: Int, to end: Int, span: Int) -> Int {
+        let left = end - seek
+        let most = WhisperDecodeBudget.mostFrames(left: left, span: span)
+        guard left > span, most < 3000 else { return most }
+        let lastQuarter = most * 3 / 4
+        let levels = mel[(seek + lastQuarter)..<(seek + most)].mean(axis: 1).asType(.float32).asArray(Float.self)
+        return lastQuarter + WhisperDecodeBudget.quietest(levels)
     }
 
     /// `preview` (live previews only) bounds the decode: at most `limit`
@@ -249,8 +295,9 @@ extension WhisperModel {
             eval(logits)
         }
         preview?.encode.decoded(tokens: tokens.count, repeated: repeated, limited: !ended && !repeated)
+        let ranOut = WhisperDecodeBudget.ranOut(maxTargetPositions: config.maxTargetPositions, prefixCount: prefix.count, tokens: tokens.count)
         return Decoded(tokens: tokens, avgLogprob: Double(total) / Double(tokens.count + 1), noSpeechProbability: noSpeech, temperature: temperature,
-                       reachedLimit: !ended && !repeated)
+                       reachedLimit: !repeated && (!ended || ranOut))
     }
 
     private func timestampRules(_ logits: MLXArray, tokens: [Int], tokenizer: WhisperTokenizer) -> MLXArray {
