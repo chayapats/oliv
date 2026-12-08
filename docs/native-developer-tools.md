@@ -9,6 +9,11 @@ from maintained source, tests, benchmarks and release packaging.
   no system trust changes or credentials are needed.
 - Rust `oliv-dev` evaluates the shipped workers, scores Thai WER/CER and keyword
   recall, produces local HTML reports and drives native semantic scoring.
+  `oliv-dev long` decodes long recordings several times and dictates them
+  through the sidecar: the text must be the same every time, end with the
+  reference's closing words and come back at all. `oliv-dev flow-score` scores
+  a cleanup that rewrites a dictation against the text the speaker meant:
+  close to it, with the same numbers and no added word.
 - Swift `oliv-semantic` uses MLX BERT with cached LaBSE safetensors and Rust
   WordPiece tokenization. It is kept outside the application bundle.
 - Swift `oliv-dmg` writes Finder layout metadata with pinned MIT-licensed

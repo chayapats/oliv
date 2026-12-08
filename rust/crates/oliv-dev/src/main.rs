@@ -1,5 +1,7 @@
 //! Native developer benchmarks. Private transcripts go only to explicit files.
 mod contextasr;
+mod flow;
+mod long;
 mod metrics;
 mod speakers;
 mod voice_edit;
@@ -51,6 +53,10 @@ enum Task {
     },
     /// Command mode and translation (voice editing) on the on-device model.
     VoiceEdit(voice_edit::Args),
+    /// Long dictations: the whole text, the same every time, in bounded time.
+    Long(long::Args),
+    /// Score a rewriting cleanup: close to the meant text, same numbers, no added words.
+    FlowScore(flow::Args),
     /// Write a private HTML report; never exports recordings or publishes pages.
     Report {
         #[arg(long)]
@@ -531,5 +537,7 @@ fn main() -> Result<()> {
         Task::Contextasr { task } => contextasr::main(task),
         Task::Speakers { task } => speakers::main(task),
         Task::VoiceEdit(args) => voice_edit::run(args),
+        Task::Long(args) => long::run(args),
+        Task::FlowScore(args) => flow::run(args),
     }
 }
