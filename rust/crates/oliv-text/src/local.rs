@@ -110,6 +110,11 @@ pub fn clean(
         (final_text, out.outcome.thai_format_fired) =
             crate::thai_format::format_dictation(&final_text, &across_fillers);
     }
+    if opts.smart && opts.cleanup && !is_blank(&final_text) {
+        let smart = crate::flow::apply(&final_text, llm);
+        final_text = smart.text;
+        out.outcome.smart_flag = smart.flag.to_string();
+    }
     out.outcome.final_text = final_text;
     out
 }

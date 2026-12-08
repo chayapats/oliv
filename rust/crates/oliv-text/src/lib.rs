@@ -13,6 +13,7 @@ pub mod audio;
 pub mod commands;
 pub mod dictate;
 pub mod fillers;
+pub mod flow;
 pub mod gate;
 pub mod guardrail;
 pub mod hallucination;

@@ -410,6 +410,24 @@ final class ScreenContextTests: XCTestCase {
         XCTAssertNil(none["screen_text"], "defaults dictate stays byte-identical")
     }
 
+    func testSmartModeIsSentOnlyWhenOnAndOnlyWithCleanup() {
+        let engine = SidecarClient.defaultEngine
+        XCTAssertEqual(SidecarClient.dictateBody(engine: engine, pcmB64: "", cleanup: true, smart: true)["smart"] as? Bool, true)
+        XCTAssertNil(SidecarClient.dictateBody(engine: engine, pcmB64: "", cleanup: false, smart: true)["smart"])
+        XCTAssertNil(SidecarClient.dictateBody(engine: engine, pcmB64: "", cleanup: true)["smart"],
+                     "defaults dictate stays byte-identical")
+        // The option reaches a local engine with cleanup, never a server.
+        func options(engine: String, cleanup: Bool, smart: Bool) -> DictationOptions {
+            DictationController.dictationOptions(
+                engine: engine, cleanup: cleanup, removeFillers: true, entries: [], legacySnippets: [:],
+                serverAppliesDictionary: true, formatCommands: false, thaiFormat: true, smart: smart)
+        }
+        XCTAssertTrue(options(engine: engine, cleanup: true, smart: true).smart)
+        XCTAssertFalse(options(engine: engine, cleanup: false, smart: true).smart)
+        XCTAssertFalse(options(engine: engine, cleanup: true, smart: false).smart)
+        XCTAssertFalse(options(engine: OLIVAPIClient.engineID, cleanup: true, smart: true).smart)
+    }
+
     func testRemoteBodyNeverCarriesScreenText() throws {
         var options = DictationOptions(cleanup: true)
         options.screenText = ["Kittiphan Wongsawat", "ส่งไฟล์ให้แล้ว"]

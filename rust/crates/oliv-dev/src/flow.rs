@@ -21,7 +21,8 @@ pub struct Args {
     /// optionally `bucket`.
     #[arg(long)]
     cases: PathBuf,
-    /// A JSON array of results with `id`, the output and what was said.
+    /// A JSON array of results with `id`, the output and what was said, or
+    /// the file `oliv-dev smart` writes.
     #[arg(long)]
     outputs: PathBuf,
     /// The field of a result that holds the output to score.
@@ -192,7 +193,12 @@ pub fn run(args: Args) -> Result<()> {
     }
     let outputs = read_json(&args.outputs)?;
     let mut rows = Vec::new();
-    for result in outputs.as_array().ok_or("Outputs are not an array")? {
+    // An array, or what `oliv-dev smart` writes.
+    for result in outputs
+        .as_array()
+        .or_else(|| outputs["results"].as_array())
+        .ok_or("Outputs are not an array")?
+    {
         let id = result["id"].as_str().ok_or("Result has no id")?;
         let case = cases.get(id).ok_or(format!("No case for {id}"))?;
         let field = |row: &Value, name: &str| -> Result<String> {

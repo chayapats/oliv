@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         controller.sidecar?.setCleanupIdleSeconds(settings.cleanupMemoryMode.idleSeconds)
         controller.verbatimApps = settings.verbatimApps
         controller.removeFillers = settings.removeFillers
+        controller.smartMode = settings.smartMode
         controller.dictionaryEntries = settings.dictionaryEntries
         controller.legacySnippets = settings.legacySnippets
         controller.formatCommands = settings.formatCommands
@@ -132,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         controller.sidecar?.setCleanupIdleSeconds(settings.cleanupMemoryMode.idleSeconds)
         controller.verbatimApps = settings.verbatimApps
         controller.removeFillers = settings.removeFillers
+        controller.smartMode = settings.smartMode
         controller.dictionaryEntries = settings.dictionaryEntries
         controller.legacySnippets = settings.legacySnippets
         controller.formatCommands = settings.formatCommands

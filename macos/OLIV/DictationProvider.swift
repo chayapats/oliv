@@ -51,6 +51,9 @@ struct DictationOptions {
     /// Names on screen: the focused window's text for THIS dictation, sent
     /// only to the local Rust worker (`screen_text`), never to a server.
     var screenText: [String] = []
+    /// Smart mode (local engines, with cleanup): after the cleanup, take out
+    /// what the speaker took back. Off unless `oliv.smartMode` is set.
+    var smart = false
 }
 
 protocol DictationProviding {
@@ -73,7 +76,8 @@ struct SidecarDictationProvider: DictationProviding {
                                    formatCommands: options.formatCommands,
                                    thaiFormat: options.thaiFormat,
                                    dictionary: options.dictionary,
-                                   screenText: options.screenText)
+                                   screenText: options.screenText,
+                                   smart: options.smart)
             }) else { throw DictationProviderError.localFailure }
         return result
     }

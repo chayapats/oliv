@@ -75,6 +75,10 @@ final class DictationController {
     /// Sent per-dictate.
     var removeFillers: Bool = true
 
+    /// Smart mode (`OLIVSettings.smartMode`, default OFF, no Settings control
+    /// yet): local dictations with cleanup lose what the speaker took back.
+    var smartMode: Bool = false
+
     /// B4 formatting-command toggle (default OFF), live-applied from Settings.
     var formatCommands: Bool = false
 
@@ -765,7 +769,8 @@ final class DictationController {
             entries: dictionaryEntries, legacySnippets: legacySnippets,
             serverAppliesDictionary: dictionarySync?.serverAppliesDictionary == true,
             // A spoken instruction is never a formatting command.
-            formatCommands: formatCommands && mode != .command, thaiFormat: thaiFormat)
+            formatCommands: formatCommands && mode != .command, thaiFormat: thaiFormat,
+            smart: smartMode && mode != .command)
 
         // Off-main worker: bounded stop → transcribe → paste. Any failure here
         // is swallowed + logged; we always return to idle so the app can't get
@@ -1047,7 +1052,8 @@ final class DictationController {
     nonisolated static func dictationOptions(
         engine: String, cleanup: Bool, removeFillers: Bool,
         entries: [DictionaryEntry], legacySnippets: [String: String],
-        serverAppliesDictionary: Bool, formatCommands: Bool, thaiFormat: Bool
+        serverAppliesDictionary: Bool, formatCommands: Bool, thaiFormat: Bool,
+        smart: Bool = false
     ) -> DictationOptions {
         let remote = isRemote(engine)
         let deriveForServer = remote && !serverAppliesDictionary
@@ -1061,7 +1067,8 @@ final class DictationController {
             vocabulary: deriveForServer ? DictionaryEntry.vocabulary(from: entries) : [],
             formatCommands: formatCommands && !remote,
             thaiFormat: effectiveThaiFormat(setting: thaiFormat, cleanup: cleanup),
-            dictionary: remote ? [] : entries)
+            dictionary: remote ? [] : entries,
+            smart: smart && cleanup && !remote)
     }
 
     /// Paste `text` and classify the result for the end-of-utterance HUD notice

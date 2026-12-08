@@ -43,6 +43,7 @@ final class OLIVSettings: ObservableObject {
         static let apiTimeout = "oliv.api.timeout"
         static let legacyReplacements = "oliv.replacements" // pre-Dictionary [String:String]; migrated once, then removed
         static let removeFillers = "oliv.removeFillers"   // W4-T1 filler-word toggle
+        static let smartMode = "oliv.smartMode"           // Smart mode; no Settings control yet
         static let showRecordingIndicator = "oliv.showRecordingIndicator" // W4-T2 HUD toggle
         static let livePreview = "oliv.livePreview"       // #26 words in the HUD while speaking
         static let legacyVocabulary = "oliv.vocabulary"   // pre-Dictionary [String]; migrated once, then removed
@@ -146,6 +147,12 @@ final class OLIVSettings: ObservableObject {
     @Published var cleanupMemoryMode: CleanupMemoryMode {
         didSet { defaults.set(cleanupMemoryMode.rawValue, forKey: Key.cleanupMemoryMode); onChange?() }
     }
+
+    /// Smart mode: after cleanup, take out what the speaker took back while
+    /// talking (a corrected value, a phrase started twice, a filler phrase).
+    /// Default OFF and not in Settings until it is validated on recordings it
+    /// was not tuned on: `defaults write <bundle id> oliv.smartMode -bool true`.
+    var smartMode: Bool { defaults.bool(forKey: Key.smartMode) }
 
     /// W4-T1 Feature B: strip filler words (อืม/เอ่อ/um/uh/…) before cleanup.
     /// Default ON. Sent per-dictate; the sidecar's protocol default is OFF, so

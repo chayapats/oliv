@@ -14,7 +14,18 @@ from maintained source, tests, benchmarks and release packaging.
   reference's closing words, miss no stretch of the reference and come back
   at all. `oliv-dev flow-score` scores
   a cleanup that rewrites a dictation against the text the speaker meant:
-  close to it, with the same numbers and no added word.
+  close to it, with the same numbers and no added word. `oliv-dev smart`
+  dictates each recording of a manifest without and with Smart mode, the
+  second time from the first run's transcript, and writes both texts, why
+  Smart mode kept or refused its answer, and the time it added; a manifest
+  line with `raw` replays that transcript instead of recognising the
+  recording again. Its output is what `flow-score --outputs` reads.
+  Smart mode takes out of a cleaned dictation what the speaker took back
+  while talking: a corrected value, a phrase started twice, a filler phrase.
+  It may only delete whole words of the cleaned text and falls back to that
+  text otherwise. It is off and has no Settings control until it is measured
+  on recordings it was not tuned on; `defaults write com.oliv.app
+  oliv.smartMode -bool true` turns it on for a trial.
 - Swift `oliv-semantic` uses MLX BERT with cached LaBSE safetensors and Rust
   WordPiece tokenization. It is kept outside the application bundle.
 - Swift `oliv-dmg` writes Finder layout metadata with pinned MIT-licensed

@@ -13,7 +13,7 @@ use crate::wordtonum::words_to_num;
 
 const STOPLIST: [&str; 8] = ["ไม่", "ก็", "ที่", "จะ", "นะ", "ค่ะ", "ครับ", "คะ"];
 /// The speaker, said twice, is a sentence started over: `เรา เราต้องไป`.
-const SPEAKER: [&str; 4] = ["ผม", "เรา", "ฉัน", "ดิฉัน"];
+pub(crate) const SPEAKER: [&str; 4] = ["ผม", "เรา", "ฉัน", "ดิฉัน"];
 /// "Each": `สามงวด งวดละ` is two words, the count's and this one's.
 const EACH: &str = "ละ";
 const NUMERAL_WORDS: [&str; 18] = [

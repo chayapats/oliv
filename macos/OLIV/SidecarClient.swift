@@ -373,14 +373,15 @@ final class SidecarClient {
                  formatCommands: Bool = false,
                  thaiFormat: Bool = false,
                  dictionary: [DictionaryEntry] = [],
-                 screenText: [String] = []) throws -> DictationResult {
+                 screenText: [String] = [],
+                 smart: Bool = false) throws -> DictationResult {
         let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
         let body = Self.dictateBody(
             engine: engine ?? self.engine, pcmB64: data.base64EncodedString(),
             cleanup: cleanup, removeFillers: removeFillers,
             replacements: replacements, vocabulary: vocabulary,
             formatCommands: formatCommands, thaiFormat: thaiFormat,
-            dictionary: dictionary, screenText: screenText)
+            dictionary: dictionary, screenText: screenText, smart: smart)
         let reply = try exchange(body, timeout: SidecarClient.dictateTimeout(
             audioSeconds: Double(samples.count) / 16_000))
         return DictationResult(
@@ -823,7 +824,8 @@ extension SidecarClient {
                                         formatCommands: Bool = false,
                                         thaiFormat: Bool = false,
                                         dictionary: [DictionaryEntry] = [],
-                                        screenText: [String] = []) -> [String: Any] {
+                                        screenText: [String] = [],
+                                        smart: Bool = false) -> [String: Any] {
         var body: [String: Any] = [
             "cmd": "dictate",
             "engine": engine,
@@ -842,6 +844,8 @@ extension SidecarClient {
         if !wire.isEmpty { body["dictionary"] = wire }
         // Names on screen, only with cleanup (the matcher runs inside it).
         if cleanup, !screenText.isEmpty { body["screen_text"] = screenText }
+        // Smart mode works on the cleanup's result; without cleanup there is none.
+        if cleanup, smart { body["smart"] = true }
         return body
     }
 }
