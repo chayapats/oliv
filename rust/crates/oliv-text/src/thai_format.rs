@@ -16,6 +16,9 @@ const STOPLIST: [&str; 8] = ["ไม่", "ก็", "ที่", "จะ", "น�
 pub(crate) const SPEAKER: [&str; 4] = ["ผม", "เรา", "ฉัน", "ดิฉัน"];
 /// "Each": `สามงวด งวดละ` is two words, the count's and this one's.
 const EACH: &str = "ละ";
+/// "The first": `สองข้อ ข้อแรก` is the count's word and the first item's, as
+/// is any word said again after a number.
+const FIRST: &str = "แรก";
 const NUMERAL_WORDS: [&str; 18] = [
     "ศูนย์",
     "หนึ่ง",
@@ -111,7 +114,12 @@ fn collapse_reduplication(
         let started_over = dictated.is_some_and(|across_fillers| {
             SPEAKER.contains(&tok.as_str())
                 || across_fillers.contains(tok)
-                || tokens.get(j).is_some_and(|next| next == EACH)
+                || tokens
+                    .get(j)
+                    .is_some_and(|next| next == EACH || next == FIRST)
+                || i.checked_sub(1).is_some_and(|k| {
+                    num(&tokens[k]).is_some() || tokens[k].chars().all(|c| c.is_ascii_digit())
+                })
         });
         if j - i >= 2
             && is_thai_word(tok)

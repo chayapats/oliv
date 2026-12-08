@@ -274,6 +274,65 @@ fn drops_speech(a: &[char], b: &[char], run: &Edit) -> bool {
         && !said_again(a, lo, hi + 1)
 }
 
+/// How far apart a loanword's two spellings may sound and still be one word.
+const SAME_WORD_MOST: f64 = 0.3;
+
+/// `text` with every stretch that is the reference's word in the other script
+/// written the reference's way: Thai letters where the reference has the
+/// same word in Latin letters, or Latin where it has Thai, the two sounding
+/// alike. For a score that takes a loanword in either script as right.
+pub fn in_script_of(reference: &str, text: &str) -> String {
+    let a: Vec<char> = reference.chars().collect();
+    let b: Vec<char> = text.chars().collect();
+    let runs = align(&a, &b);
+    let thai = |s: &str| s.chars().any(is_thai);
+    let latin = |s: &str| s.chars().any(|c| c.is_ascii_alphabetic());
+    let theirs: Vec<bool> = runs
+        .iter()
+        .map(|(eq, run)| {
+            let old: String = run.a.iter().map(|&k| a[k]).collect();
+            let new: String = run.b.iter().map(|&k| b[k]).collect();
+            let other_script = (thai(&old) && !latin(&old) && latin(&new) && !thai(&new))
+                || (latin(&old) && !thai(&old) && thai(&new) && !latin(&new));
+            !eq && other_script && crate::sound::same_word(&old, &new, SAME_WORD_MOST)
+        })
+        .collect();
+    rebuild(&a, &b, &runs, &theirs).0
+}
+
+/// Whether the edit writes a translation of the Thai it replaces
+/// ([`crate::sound::translated`]).
+fn translates(old: &[char], new: &[char]) -> bool {
+    old.iter().copied().any(is_thai) && {
+        let (old, new): (String, String) = (old.iter().collect(), new.iter().collect());
+        crate::sound::translated(&old, &new)
+    }
+}
+
+/// Where the cleanup model wrote Latin letters over Thai ones: the Thai, the
+/// Latin, how far apart the two sound ([`crate::sound::sound_apart`]) and
+/// whether the Latin translates the Thai ([`crate::sound::translated`]).
+/// Thai-spelled English written in English sounds the same; Thai speech
+/// translated does not.
+pub fn latin_over_thai(dict_text: &str, cand: &str) -> Vec<(String, String, f64, bool)> {
+    let a: Vec<char> = dict_text.chars().collect();
+    let b: Vec<char> = cand.chars().collect();
+    align(&a, &b)
+        .iter()
+        .filter(|(eq, _)| !eq)
+        .filter_map(|(_, run)| {
+            let old: String = run.a.iter().map(|&k| a[k]).collect();
+            let new: String = run.b.iter().map(|&k| b[k]).collect();
+            let over = old.chars().any(is_thai) && new.chars().any(|c| c.is_ascii_alphabetic());
+            over.then(|| {
+                let far = crate::sound::sound_apart(&old, &new);
+                let translated = crate::sound::translated(&old, &new);
+                (old, new, far, translated)
+            })
+        })
+        .collect()
+}
+
 /// Revert what the cleanup model did to Thai speech beyond its job, which is
 /// writing Thai-spelled English in English:
 ///
@@ -283,13 +342,17 @@ fn drops_speech(a: &[char], b: &[char], run: &Edit) -> bool {
 ///   เกรทยามาส, Great Yarmouth, → กระท่อม, "cottage"), a number changed;
 /// - Latin written over a span spelled with Pali letters, a Thai word or name
 ///   romanized (ศาสนคริสต์ → Christian, ณัฐพงศ์ → Nattapong);
+/// - Latin that does not sound like the Thai it is written over: Thai speech
+///   translated (ตอบอีเมลลูกค้า → reply email customer; a short dictation in
+///   plain Thai came out in English);
 /// - a stretch of [`DROPPED_MIN_CHARS`] Thai letters or more left out that is
 ///   not said again elsewhere: the model skipped from one occurrence of a word
 ///   to the next, or stopped before the closing words.
 ///
 /// Other deletions are kept (they remove repeated or hallucinated ASR text),
 /// as are one- or two-letter spelling repairs, re-spellings of the same word,
-/// and edits that write a term from `vocab`. Returns the text and the edits
+/// and edits that write a term from `vocab` (other Latin words written with
+/// the term must still sound like the Thai). Returns the text and the edits
 /// reverted.
 pub fn keep_thai_speech(dict_text: &str, cand: &str, vocab: &[String]) -> (String, usize) {
     let a: Vec<char> = dict_text.chars().collect();
@@ -305,13 +368,22 @@ pub fn keep_thai_speech(dict_text: &str, cand: &str, vocab: &[String]) -> (Strin
     let mut revert: Vec<bool> = runs
         .iter()
         .map(|(eq, run)| {
-            if *eq || run.b.iter().any(|&k| listed[k]) {
+            if *eq {
                 return false;
             }
             let new: Vec<char> = run.b.iter().map(|&k| b[k]).collect();
             let old: Vec<char> = run.a.iter().map(|&k| a[k]).collect();
+            if run.b.iter().any(|&k| listed[k]) {
+                // The term licenses its own letters, not other Latin words
+                // written with it over the same Thai (บิวท์ใหม่ขึ้น → build new up).
+                let beside = run
+                    .b
+                    .iter()
+                    .any(|&k| !listed[k] && b[k].is_ascii_alphabetic());
+                return beside && translates(&old, &new);
+            }
             if new.iter().any(char::is_ascii_alphabetic) {
-                return spelled_thai(&old);
+                return spelled_thai(&old) || translates(&old, &new);
             }
             if drops_speech(&a, &b, run) {
                 return true;
@@ -487,6 +559,45 @@ mod thai_speech_tests {
             k(dict, "Nattapong บอกว่าพรุ่งนี้ไป office", &[]).0,
             "ณัฐพงศ์บอกว่าพรุ่งนี้ไป office"
         );
+    }
+
+    #[test]
+    fn translated_thai_speech_is_put_back() {
+        // A short dictation in plain Thai that came out in English.
+        for (dict, cand) in [
+            ("ตอบอีเมลหัวหน้า", "reply email boss"),
+            ("ซื้อตั๋วเพิ่ม", "buy more tickets"),
+            ("ห้องประชุมไม่ว่าง", "meeting room not available"),
+        ] {
+            assert_eq!(k(dict, cand, &[]), (dict.to_string(), 1), "{dict}");
+        }
+        // Thai-spelled English beside it is still written in English.
+        assert_eq!(
+            k(
+                "เปิดพูลรีเควสแล้วส่งของให้ลูกค้า",
+                "เปิด pull request แล้ว send goods to customer",
+                &[]
+            )
+            .0,
+            "เปิด pull request แล้วส่งของให้ลูกค้า"
+        );
+    }
+
+    #[test]
+    fn a_listed_term_does_not_carry_a_translation_beside_it() {
+        // The listed word is right, the two words after it were translated.
+        let vocab = ["build"];
+        assert_eq!(
+            k("บิวท์ใหม่ขึ้นแล้วนะครับ", "build new up แล้วนะครับ", &vocab).0,
+            "บิวท์ใหม่ขึ้นแล้วนะครับ"
+        );
+        // On its own, or beside Thai-spelled English, the listed word is written.
+        for (dict, cand) in [
+            ("บิวท์ใหม่ขึ้นแล้วนะครับ", "build ใหม่ขึ้นแล้วนะครับ"),
+            ("บิวท์เซิร์ฟเวอร์ใหม่", "build server ใหม่"),
+        ] {
+            assert_eq!(k(dict, cand, &vocab), (cand.to_string(), 0), "{dict}");
+        }
     }
 
     #[test]

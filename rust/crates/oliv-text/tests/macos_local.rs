@@ -298,3 +298,18 @@ fn a_number_written_as_digits_stands_apart_from_the_words_beside_it() {
     // Small counts stay words, as before.
     assert_eq!(dictated("ซื้อมาสองสามอัน"), "ซื้อมาสองสามอัน");
 }
+
+#[test]
+fn a_counted_word_said_again_to_start_the_first_item_is_not_a_repeated_word() {
+    // `สองข้อ ข้อแรก`: the count, then the first of them.
+    assert_eq!(
+        dictated("ผมมีคำถามสองข้อ ข้อแรกเรื่องราคา ข้อที่สองเรื่องเวลา"),
+        "ผมมีคำถามสองข้อข้อแรกเรื่องราคาข้อที่สองเรื่องเวลา"
+    );
+    assert_eq!(
+        dictated("ของที่ต้องซื้อเหลือสามอย่าง อย่างแรกคือกระดาษ"),
+        "ของที่ต้องซื้อเหลือสามอย่างอย่างแรกคือกระดาษ"
+    );
+    // A word doubled on purpose still is one.
+    assert_eq!(dictated("ช่วยทำให้เสร็จเร็วเร็วหน่อยนะ"), "ช่วยทำให้เสร็จเร็วๆหน่อยนะ");
+}

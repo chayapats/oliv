@@ -93,6 +93,14 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   Mac.** "วันที่สามสิบเอ็ด" is the 31st (it came out as "วันที่สาม 11"), an
   amount after "อยู่ที่" keeps its first digit, "สองจุดแปดล้านบาท" is
   2.8 ล้านบาท, and "3 ล้าน" or "หลายร้อย" are left as you said them.
+- **Short Thai dictations stay Thai on the Mac.** Cleanup could write a short
+  sentence said in plain Thai in English ("ตอบอีเมลลูกค้า" came out as "reply
+  email customer"), also right beside one of your Dictionary words. Words it
+  translated are now put back; English words you said are still written in
+  English.
+- **A counted word said again keeps both.** In "มีสองข้อ ข้อแรก…" or
+  "สามอย่าง อย่างแรก…" the second word starts the first item, so it is no
+  longer shortened to ข้อๆ or อย่างๆ.
 
 ## [0.2.2] — 2026-10-28
 - **Your Dictionary understands Thai spellings.** Thai names and terms in your
