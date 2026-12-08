@@ -3,6 +3,7 @@ mod contextasr;
 mod flow;
 mod long;
 mod metrics;
+mod rewrite;
 mod smart;
 mod speakers;
 mod voice_edit;
@@ -58,6 +59,8 @@ enum Task {
     Long(long::Args),
     /// Score a rewriting cleanup: close to the meant text, same numbers, no added words.
     FlowScore(flow::Args),
+    /// The trained Smart mode rewrite off line: the terms a transcript is shown with, and what is kept of an answer.
+    Rewrite(rewrite::Args),
     /// Smart mode beside the standard cleanup: what it changes and the time it adds.
     Smart(smart::Args),
     /// Write a private HTML report; never exports recordings or publishes pages.
@@ -542,6 +545,7 @@ fn main() -> Result<()> {
         Task::VoiceEdit(args) => voice_edit::run(args),
         Task::Long(args) => long::run(args),
         Task::FlowScore(args) => flow::run(args),
+        Task::Rewrite(args) => rewrite::run(args),
         Task::Smart(args) => smart::run(args),
     }
 }

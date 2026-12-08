@@ -21,6 +21,11 @@ actor ModelRuntime {
     private var engine: String?
     private var cleanup: Task<ModelContainer, Error>?
     private var cleanupLoadEpoch: UInt64 = 0
+    // The adapter trained for Smart mode's rewrite, and the load of the cleanup
+    // model its layers are in. They stay in that model switched off, and are on
+    // only while a rewrite is generated: cleanup and voice editing run on the
+    // base weights.
+    private var smartAdapter: (directory: String, weights: LoRAContainer, epoch: UInt64?)?
     private var residency = CleanupResidency()
     private var cleanupIdleTask: Task<Void, Never>?
     private var cleanupWarmTask: Task<Void, Never>?
@@ -82,6 +87,7 @@ actor ModelRuntime {
     private func evictCleanup(epoch: UInt64) {
         guard residency.canEvict(epoch: epoch) else { return }
         cleanup = nil
+        smartAdapter = nil
         residency.didEvict()
         cleanupIdleTask = nil
         Memory.clearCache()
@@ -158,10 +164,56 @@ actor ModelRuntime {
     /// The answer and why generation stopped: "stop" when the model ended
     /// it, "length" when it was still writing at `maxTokens` (the text is cut
     /// off), "cancelled", or "unknown" when the stream gave no reason.
-    private func generate(_ content: String, maxTokens: Int = 200) async throws -> (text: String, stopReason: String) {
+    ///
+    /// `adapter`: the directory of the Smart-mode adapter to answer with; the
+    /// base model otherwise.
+    private func generate(_ content: String, maxTokens: Int = 200, adapter: String? = nil) async throws -> (text: String, stopReason: String) {
         beginCleanupUse()
         defer { endCleanupUse() }
         let model = try await cleanupModel()
+        guard let adapter else { return try await answer(content, maxTokens: maxTokens, from: model) }
+        try await switchAdapter(on: adapter, in: model)
+        do {
+            let generation = try await answer(content, maxTokens: maxTokens, from: model)
+            await model.perform { $0.model.setLoRAEnabled(false) }
+            return generation
+        } catch {
+            await model.perform { $0.model.setLoRAEnabled(false) }
+            throw error
+        }
+    }
+
+    /// Puts the adapter's layers into this load of the cleanup model if they
+    /// are not there yet, and switches them on.
+    private func switchAdapter(on directory: String, in model: ModelContainer) async throws {
+        if let other = smartAdapter, other.directory != directory {
+            if other.epoch == cleanupLoadEpoch {
+                let weights = other.weights
+                await model.perform { $0.model.unload(adapter: weights) }
+            }
+            smartAdapter = nil
+        }
+        if smartAdapter == nil {
+            let weights = try LoRAContainer.from(directory: URL(fileURLWithPath: directory, isDirectory: true))
+            smartAdapter = (directory, weights, nil)
+        }
+        guard let adapter = smartAdapter else { return }
+        let weights = adapter.weights, missing = adapter.epoch != cleanupLoadEpoch
+        try await model.perform { context in
+            if missing {
+                do { try context.model.load(adapter: weights) }
+                catch {
+                    // Half-placed layers must not stay: they would answer for the base model.
+                    context.model.unload(adapter: weights)
+                    throw error
+                }
+            }
+            context.model.setLoRAEnabled(true)
+        }
+        smartAdapter?.epoch = cleanupLoadEpoch
+    }
+
+    private func answer(_ content: String, maxTokens: Int, from model: ModelContainer) async throws -> (text: String, stopReason: String) {
         let input = try await model.prepare(input: UserInput(prompt: content, additionalContext: ["enable_thinking": false]))
         let stream = try await model.generate(input: input, parameters: GenerateParameters(maxTokens: maxTokens, temperature: 0))
         var text = "", stopReason = "unknown"
@@ -232,7 +284,7 @@ actor ModelRuntime {
             let maxTokens = min(max((request["max_tokens"] as? Int) ?? 200, 1), Self.maxGenerationTokens)
             // Both cleanup (`cleanup_generation`) and voice editing (`transform_generation`)
             // refuse an answer that hit `max_tokens` before finishing.
-            let generation = try await generate(content, maxTokens: maxTokens)
+            let generation = try await generate(content, maxTokens: maxTokens, adapter: request["adapter"] as? String)
             return ["ok": true, "generation": generation.text, "stop_reason": generation.stopReason]
         case "tokenize":
             guard let content = request["content"] as? String else { throw RuntimeError.invalidRequest }

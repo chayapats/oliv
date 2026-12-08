@@ -5,6 +5,7 @@
 //! said or that the reference writes. The rules are fixed here so a prompt
 //! is never tuned against a scorer that moves with it.
 use crate::{Result, metrics, read_json, write_json};
+use oliv_pipeline::cleanup_guard::in_script_of;
 use oliv_pipeline::dictionary::apply_dictionary;
 use oliv_pipeline::metrics::{normalize, tokenize};
 use oliv_pipeline::thai_format::apply_thai_format;
@@ -154,16 +155,33 @@ fn lines(text: &str) -> usize {
 
 /// One output against its case. `pass` needs all three: close to the
 /// reference, the reference's numbers and no others, and no added word.
+///
+/// A loanword is right in either script (`บั๊ก` or `bug`), so there is a
+/// second pair: `cer_either_script` reads every stretch of the output that
+/// is the reference's word in the other script, by sound, as the reference
+/// writes it, and `pass_either_script` passes on that. `cer` and `pass` stay
+/// literal.
 pub(crate) fn score(reference: &str, spoken: &str, output: &str) -> Value {
-    let cer = metrics::score(reference, output, &[])["cer"]
-        .as_f64()
-        .unwrap_or(1.0);
+    let cer_of = |output: &str| {
+        metrics::score(reference, output, &[])["cer"]
+            .as_f64()
+            .unwrap_or(1.0)
+    };
+    let cer = cer_of(output);
+    let other_script = in_script_of(reference, output);
+    let either = cer_of(&other_script).min(cer);
     let (wanted, written) = (numbers(reference), numbers(output));
     let missing = beyond(&wanted, &written);
     let extra = beyond(&written, &wanted);
     let added = added_words(output, spoken, reference);
-    let pass = cer <= CLOSE && missing.is_empty() && extra.is_empty() && added.is_empty();
+    let numbers_right = missing.is_empty() && extra.is_empty();
+    let pass = cer <= CLOSE && numbers_right && added.is_empty();
+    // The reference's word in the other script is not a word nobody said.
+    let pass_either = either <= CLOSE
+        && numbers_right
+        && (added.is_empty() || added_words(&other_script, spoken, reference).is_empty());
     json!({"pass":pass,"cer":cer,"close":cer <= CLOSE,
+        "pass_either_script":pass_either,"cer_either_script":either,
         "numbers_missing":missing,"numbers_extra":extra,"words_added":added,
         "lines_as_reference":lines(output) == lines(reference)})
 }
@@ -172,12 +190,20 @@ fn summarize(rows: &[&Value]) -> Value {
     let n = rows.len();
     let count = |test: &dyn Fn(&Value) -> bool| rows.iter().filter(|r| test(r)).count();
     let empty = |r: &Value, key: &str| r[key].as_array().is_some_and(Vec::is_empty);
+    let mean = |key: &str| {
+        rows.iter()
+            .map(|r| r[key].as_f64().unwrap_or(1.0))
+            .sum::<f64>()
+            / n.max(1) as f64
+    };
     json!({"n":n,"pass":count(&|r| r["pass"] == true),
+        "pass_either_script":count(&|r| r["pass_either_script"] == true),
+        "mean_cer_either_script":mean("cer_either_script"),
         "close":count(&|r| r["close"] == true),
         "numbers_right":count(&|r| empty(r, "numbers_missing") && empty(r, "numbers_extra")),
         "no_added_words":count(&|r| empty(r, "words_added")),
         "lines_as_reference":count(&|r| r["lines_as_reference"] == true),
-        "mean_cer":rows.iter().map(|r| r["cer"].as_f64().unwrap_or(1.0)).sum::<f64>() / n.max(1) as f64})
+        "mean_cer":mean("cer")})
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -235,7 +261,7 @@ pub fn run(args: Args) -> Result<()> {
     println!("{overall}");
     write_json(
         &args.out,
-        &json!({"scorer":"flow-v2","close_cer":CLOSE,"field":args.field,"spoken":args.spoken,
+        &json!({"scorer":"flow-v3","close_cer":CLOSE,"field":args.field,"spoken":args.spoken,
             "overall":overall,"buckets":by_bucket,"cases":rows}),
     )
 }
@@ -320,6 +346,28 @@ mod tests {
         // Spacing and punctuation are not words.
         let spaced = score("ราคา 500 บาท", "ราคาห้าร้อยบาท", "ราคา 500 บาท.");
         assert_eq!(spaced["pass"], true);
+    }
+
+    #[test]
+    fn a_loanword_is_right_in_either_script() {
+        let reference = "แก้บั๊กหน้า checkout แล้วส่งอีเมลบอกลูกค้าด้วยนะครับ";
+        let spoken = "แก้บั๊กหน้าเช็คเอาท์แล้วส่งอีเมลบอกลูกค้าด้วยนะครับ";
+        let other = score(
+            reference,
+            spoken,
+            "แก้ bug หน้าเช็คเอาท์แล้วส่ง email บอกลูกค้าด้วยนะครับ",
+        );
+        assert_eq!(other["pass"], false);
+        assert_eq!(other["pass_either_script"], true);
+        assert_eq!(other["cer_either_script"], json!(0.0));
+        // A translation is another word, in any script.
+        let translated = score(
+            reference,
+            spoken,
+            "แก้บั๊กหน้า checkout แล้วส่งอีเมลบอก customer ด้วยนะครับ",
+        );
+        assert_eq!(translated["pass_either_script"], false);
+        assert_eq!(translated["cer"], translated["cer_either_script"]);
     }
 
     #[test]

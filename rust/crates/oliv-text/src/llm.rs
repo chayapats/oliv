@@ -202,6 +202,17 @@ pub trait Llm {
         self.generate(req).map(Generation::finished)
     }
 
+    /// Whether the backend holds the model trained for Smart mode's rewrite
+    /// (see [`crate::rewrite`]).
+    fn has_rewrite(&self) -> bool {
+        false
+    }
+
+    /// The trained model's answer to `content`, a whole user turn.
+    fn rewrite(&self, _content: &str, _max_tokens: u32) -> Result<Generation, LlmError> {
+        Err(LlmError("no rewrite model".into()))
+    }
+
     /// Whether the backend answers its health check (for `/health`).
     fn healthy(&self) -> bool {
         true

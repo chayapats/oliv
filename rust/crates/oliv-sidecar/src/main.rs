@@ -80,6 +80,42 @@ impl Llm for ModelLlm<'_> {
             .set(self.seconds.get() + start.elapsed().as_secs_f64());
         cleanup_generation(&reply.map_err(LlmError)?)
     }
+
+    fn has_rewrite(&self) -> bool {
+        smart_adapter().is_some()
+    }
+
+    fn rewrite(&self, content: &str, max_tokens: u32) -> Result<CleanupGeneration, LlmError> {
+        let adapter = smart_adapter().ok_or_else(|| LlmError("no rewrite model".into()))?;
+        let start = Instant::now();
+        let timeout = if max_tokens <= MAX_TOKENS {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(45)
+        };
+        let reply = self.inference.request(
+            json!({"cmd":"generate","content":content,"max_tokens":max_tokens,"adapter":adapter}),
+            timeout,
+            self.id,
+        );
+        self.seconds
+            .set(self.seconds.get() + start.elapsed().as_secs_f64());
+        cleanup_generation(&reply.map_err(LlmError)?)
+    }
+}
+/// Where the adapter trained for Smart mode's rewrite is, when it is installed:
+/// `OLIV_SMART_ADAPTER_DIRECTORY`, or `smart-adapter` in the model store. It is
+/// not shipped, so Smart mode falls back to its older form without it.
+fn smart_adapter() -> Option<String> {
+    let directory = match std::env::var_os("OLIV_SMART_ADAPTER_DIRECTORY") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => std::path::PathBuf::from(std::env::var_os("HF_HOME")?).join("smart-adapter"),
+    };
+    ["adapter_config.json", "adapters.safetensors"]
+        .iter()
+        .all(|file| directory.join(file).is_file())
+        .then(|| directory.to_str().map(str::to_string))
+        .flatten()
 }
 /// The native runtime's `generate` reply for cleanup. Same contract as
 /// `transform_generation`: only `stop_reason: "stop"` vouches for the end.

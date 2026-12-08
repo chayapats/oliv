@@ -299,6 +299,75 @@ fn a_number_written_as_digits_stands_apart_from_the_words_beside_it() {
     assert_eq!(dictated("ซื้อมาสองสามอัน"), "ซื้อมาสองสามอัน");
 }
 
+/// The model trained for Smart mode answers `rewrite`; cleanup answers with
+/// the text it was given.
+struct Trained(&'static str);
+impl Llm for Trained {
+    fn generate(&self, request: &Request) -> Result<String, LlmError> {
+        Ok(request.text.into())
+    }
+    fn has_rewrite(&self) -> bool {
+        true
+    }
+    fn rewrite(&self, _: &str, _: u32) -> Result<oliv_pipeline::llm::Generation, LlmError> {
+        Ok(oliv_pipeline::llm::Generation::finished(self.0))
+    }
+}
+
+#[test]
+fn smart_mode_rewrites_first_then_cleans_each_line() {
+    let smart = Options {
+        smart: true,
+        ..Options::default()
+    };
+    let said = "พรุ่งนี้มีงานสองอย่าง อย่างแรกส่งรายงานยี่สิบหน้า อย่างที่สองโทรหาลูกค้าห้าสิบเปอร์เซ็นต์";
+    let listed = local::clean(
+        said,
+        Some(12.),
+        &smart,
+        true,
+        &Trained("พรุ่งนี้มีงานสองอย่าง\n1. ส่งรายงานยี่สิบหน้า\n2. โทรหาลูกค้าห้าสิบเปอร์เซ็นต์"),
+    );
+    assert_eq!(
+        listed.outcome.final_text,
+        "พรุ่งนี้มีงานสองอย่าง\n1. ส่งรายงาน 20 หน้า\n2. โทรหาลูกค้า 50%"
+    );
+    assert_eq!(listed.outcome.smart_flag, "ok");
+
+    // An answer that is not the transcript rewritten: nothing of it is taken
+    // but the hesitation, which has its reason, so the text is the standard one.
+    let said = "เดี๋ยวบ่ายนี้ เอ่อ ผมจะโทรไปคุยกับลูกค้าเรื่องราคาอีกรอบครับ";
+    let refused = local::clean(
+        said,
+        Some(8.),
+        &smart,
+        true,
+        &Trained("ส่งรายงานให้เจ้านายแล้ว"),
+    );
+    assert_eq!(refused.outcome.smart_flag, "partly");
+    assert_eq!(
+        refused.outcome.final_text,
+        local::clean(said, Some(8.), &Options::default(), true, &Unchanged)
+            .outcome
+            .final_text
+    );
+
+    // Smart mode off: the trained model is not asked.
+    struct NotAsked;
+    impl Llm for NotAsked {
+        fn generate(&self, request: &Request) -> Result<String, LlmError> {
+            Ok(request.text.into())
+        }
+        fn has_rewrite(&self) -> bool {
+            true
+        }
+        fn rewrite(&self, _: &str, _: u32) -> Result<oliv_pipeline::llm::Generation, LlmError> {
+            panic!("Smart mode is off")
+        }
+    }
+    local::clean(said, Some(12.), &Options::default(), true, &NotAsked);
+}
+
 #[test]
 fn a_counted_word_said_again_to_start_the_first_item_is_not_a_repeated_word() {
     // `สองข้อ ข้อแรก`: the count, then the first of them.

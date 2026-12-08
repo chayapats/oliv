@@ -109,7 +109,7 @@ pub struct Smart {
 }
 
 /// Lower-case letters and digits as said: no spaces, no comma inside a number.
-fn letters(text: &str) -> String {
+pub(crate) fn letters(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
     chars
