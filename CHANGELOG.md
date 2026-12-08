@@ -69,6 +69,19 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   animating after each dictation, using about 10% of a CPU core until the next
   one. It now uses none. While you hold the key, the waveform moves as smoothly
   as before for about a fifth of the processor time.
+- **A dictation keeps its last words.** On the Mac, OLIV listens for a fifth
+  of a second after you let go of the key, so the last word is no longer
+  clipped, and a long sentence spoken without a pause is no longer cut short.
+- **Long dictations come back whole, and sooner.** A dictation longer than
+  about 20 seconds was transcribed up to six times over, came back slightly
+  different each time, and past about 50 seconds could end with nothing typed.
+  It is now transcribed once: a two-minute dictation that took over a minute
+  and a half takes about 20 seconds on an M4 Pro, and dictations of several
+  minutes get the time they need. On-device engines on the Mac.
+- **Thai numbers and repeated words read better.** A number OLIV writes in
+  digits now stands apart from the words beside it (ราคา 500 บาท, not
+  ราคา500บาท), and a word you start over (ผม เอ่อ ผม…, เรา เรา…) is no
+  longer shortened to ผมๆ.
 
 ## [0.2.2] — 2026-10-28
 - **Your Dictionary understands Thai spellings.** Thai names and terms in your
