@@ -5,6 +5,8 @@
 //! ([`keep_thai_speech`]). Each pipeline runs them after its own guardrail
 //! accepts a generation.
 
+use std::collections::HashMap;
+
 use crate::dictionary::token_spans;
 use crate::phonetic::{correct_with_thai_vocab, thai_fold};
 use crate::pyu::{has_thai, is_space, is_thai, strip};
@@ -207,6 +209,71 @@ const THAI_EDIT_MAX_CHARS: usize = 2;
 /// as a substitution, หก, then a deletion.
 const THAI_EDIT_GAP: usize = 4;
 
+/// The shortest stretch of Thai speech, in letters, that is put back when the
+/// model leaves it out. On FLEURS Thai its shorter deletions are stutters and
+/// garbled words as often as speech; from ten letters on they were speech
+/// (ฟาโรห์ผู้ล่วงลับ → ฟาโรห์, a phrase between two สนธิสัญญา skipped).
+const DROPPED_MIN_CHARS: usize = 10;
+/// Letters in a row that a stretch shares with the rest of the text to count
+/// as said there too, and the share of the stretch that must be: a sentence
+/// read three times, a phrase the recogniser looped.
+const SAID_AGAIN_RUN: usize = 5;
+const SAID_AGAIN_SHARE: f64 = 0.6;
+
+/// Whether `a[lo..hi]` is said again in the rest of `a`: most of its letters
+/// stand there too, in runs of [`SAID_AGAIN_RUN`] or more.
+fn said_again(a: &[char], lo: usize, hi: usize) -> bool {
+    let letters =
+        |part: &[char]| -> Vec<char> { part.iter().copied().filter(|c| !is_space(*c)).collect() };
+    let gone = letters(&a[lo..hi]);
+    // A gap between the two sides, so no run crosses the place of the stretch.
+    let mut rest = letters(&a[..lo]);
+    rest.push('\n');
+    rest.extend(letters(&a[hi..]));
+    let mut starts: HashMap<&[char], Vec<usize>> = HashMap::new();
+    for (at, run) in rest.windows(SAID_AGAIN_RUN).enumerate() {
+        starts.entry(run).or_default().push(at);
+    }
+    let (mut at, mut shared) = (0, 0);
+    while at + SAID_AGAIN_RUN <= gone.len() {
+        let longest = starts
+            .get(&gone[at..at + SAID_AGAIN_RUN])
+            .into_iter()
+            .flatten()
+            .map(|&from| {
+                gone[at..]
+                    .iter()
+                    .zip(&rest[from..])
+                    .take_while(|(x, y)| x == y)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        shared += longest;
+        at += longest.max(1);
+    }
+    shared as f64 >= SAID_AGAIN_SHARE * gone.len() as f64
+}
+
+/// Whether the edit leaves out a stretch of Thai speech: [`DROPPED_MIN_CHARS`]
+/// of its letters or more are gone, no more than a letter or two is written
+/// in their place, and the stretch is not said again elsewhere in the text.
+fn drops_speech(a: &[char], b: &[char], run: &Edit) -> bool {
+    let thai = |c: char| is_thai(c) && c != 'ๆ';
+    let (Some(&lo), Some(&hi)) = (run.a.first(), run.a.last()) else {
+        return false;
+    };
+    let count = |of: &[usize], text: &[char]| of.iter().filter(|&&k| thai(text[k])).count();
+    let written = count(&run.written, b);
+    // Letters of the stretch the edit kept: those of `b` it did not write.
+    let kept = count(&run.b, b) - written;
+    written <= THAI_EDIT_MAX_CHARS
+        && count(&run.a, a) >= kept + DROPPED_MIN_CHARS
+        && !run.b.iter().any(|&k| b[k].is_ascii_alphanumeric())
+        && !run.a.iter().any(|&k| a[k].is_ascii_alphanumeric())
+        && !said_again(a, lo, hi + 1)
+}
+
 /// Revert what the cleanup model did to Thai speech beyond its job, which is
 /// writing Thai-spelled English in English:
 ///
@@ -215,11 +282,14 @@ const THAI_EDIT_GAP: usize = 4;
 ///   words (on FLEURS Thai มาเทอรี่ → มาเจอรีวิว, "came to meet" + "review";
 ///   เกรทยามาส, Great Yarmouth, → กระท่อม, "cottage"), a number changed;
 /// - Latin written over a span spelled with Pali letters, a Thai word or name
-///   romanized (ศาสนคริสต์ → Christian, ณัฐพงศ์ → Nattapong).
+///   romanized (ศาสนคริสต์ → Christian, ณัฐพงศ์ → Nattapong);
+/// - a stretch of [`DROPPED_MIN_CHARS`] Thai letters or more left out that is
+///   not said again elsewhere: the model skipped from one occurrence of a word
+///   to the next, or stopped before the closing words.
 ///
-/// Deletions are kept (they remove repeated or hallucinated ASR text), as are
-/// one- or two-letter spelling repairs, re-spellings of the same word, and
-/// edits that write a term from `vocab`. Returns the text and the edits
+/// Other deletions are kept (they remove repeated or hallucinated ASR text),
+/// as are one- or two-letter spelling repairs, re-spellings of the same word,
+/// and edits that write a term from `vocab`. Returns the text and the edits
 /// reverted.
 pub fn keep_thai_speech(dict_text: &str, cand: &str, vocab: &[String]) -> (String, usize) {
     let a: Vec<char> = dict_text.chars().collect();
@@ -242,6 +312,9 @@ pub fn keep_thai_speech(dict_text: &str, cand: &str, vocab: &[String]) -> (Strin
             let old: Vec<char> = run.a.iter().map(|&k| a[k]).collect();
             if new.iter().any(char::is_ascii_alphabetic) {
                 return spelled_thai(&old);
+            }
+            if drops_speech(&a, &b, run) {
+                return true;
             }
             // ๆ (mai yamok) only abbreviates a repeated word (ต่างต่าง → ต่างๆ).
             if old.iter().any(char::is_ascii_alphabetic)
@@ -444,5 +517,46 @@ mod thai_speech_tests {
             k("ขอบคุณคุณเกลือไกลมาก", cand, &["เกริกไกร"]),
             (cand.to_string(), 0)
         );
+    }
+
+    #[test]
+    fn speech_the_model_left_out_is_put_back() {
+        // The closing words.
+        let dict = "รายงานฉบับนี้ต้องส่งภายในวันศุกร์ ฝากแจ้งทุกคนในทีมด้วยนะครับ";
+        let (t, n) = k(dict, "รายงานฉบับนี้ต้องส่งภายในวันศุกร์", &[]);
+        assert_eq!((t.as_str(), n), (dict, 1));
+        // From one ระบบ to the next: the phrase between them.
+        let dict = "เราใช้ระบบสำรองข้อมูลรายวัน ระบบแจ้งเตือนอัตโนมัติ และระบบตรวจสอบสิทธิ์";
+        let cand = "เราใช้ระบบแจ้งเตือนอัตโนมัติ และระบบตรวจสอบสิทธิ์";
+        assert_eq!(k(dict, cand, &[]).0, dict);
+        // The restoration beside it is still kept.
+        let dict = "เปิดเซิร์ฟเวอร์สำรองไว้ก่อน แล้วค่อยย้ายฐานข้อมูลของลูกค้าทั้งหมดคืนนี้";
+        assert_eq!(
+            k(dict, "เปิด server สำรองไว้ก่อน", &[]).0,
+            "เปิด server สำรองไว้ก่อน แล้วค่อยย้ายฐานข้อมูลของลูกค้าทั้งหมดคืนนี้"
+        );
+    }
+
+    #[test]
+    fn what_is_said_again_or_short_stays_out() {
+        for (dict, cand) in [
+            // A sentence the recogniser wrote three times.
+            (
+                "ขอบคุณที่มาร่วมประชุมวันนี้ครับ ขอบคุณที่มาร่วมประชุมวันนี้ครับ ขอบคุณที่มาร่วมประชุมวันนี้ครับ",
+                "ขอบคุณที่มาร่วมประชุมวันนี้ครับ",
+            ),
+            // A start said again with a word changed.
+            (
+                "พรุ่งนี้เราจะไปดูหน้างาน พรุ่งนี้เราจะไปดูหน้างานที่ระยองกันนะ",
+                "พรุ่งนี้เราจะไปดูหน้างานที่ระยองกันนะ",
+            ),
+            // Fewer than ten letters: a stutter, a garbled word.
+            ("เดี๋ยวผมส่งให้ ส่งให้พรุ่งนี้เช้าครับ", "เดี๋ยวผมส่งให้พรุ่งนี้เช้าครับ"),
+            ("ประชุมเลื่อนไปคั่วหล่มวันจันทร์", "ประชุมเลื่อนไปวันจันทร์"),
+            // Number words written as digits are not left out.
+            ("ยอดขายเดือนนี้หนึ่งล้านสองแสนห้าหมื่นบาท", "ยอดขายเดือนนี้ 1250000 บาท"),
+        ] {
+            assert_eq!(k(dict, cand, &[]), (cand.to_string(), 0), "{dict}");
+        }
     }
 }

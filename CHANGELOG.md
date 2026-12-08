@@ -81,6 +81,10 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   pause no longer loses the words at its end, and a dictation that stops just
   past 30 seconds or a minute no longer ends in words you never said.
   On-device engines on the Mac.
+- **Cleanup keeps every phrase.** The cleanup step could skip a phrase,
+  sometimes your closing words, most often where a word came up twice
+  (สนธิสัญญา… สนธิสัญญา…). A phrase it leaves out is now put back, unless it
+  only repeats what you had already said.
 - **Thai numbers and repeated words read better.** A number OLIV writes in
   digits now stands apart from the words beside it (ราคา 500 บาท, not
   ราคา500บาท), and a word you start over (ผม เอ่อ ผม…, เรา เรา…) is no
