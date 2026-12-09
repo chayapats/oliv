@@ -21,7 +21,7 @@
 use crate::flow::{Smart, letters};
 use crate::llm::{Llm, LlmError};
 use crate::pyu::is_thai;
-use crate::sound::{Heard, apart, sound_apart};
+use crate::sound::{Heard, apart, sound_apart, vowel_apart};
 use crate::tokenize::word_tokenize;
 
 const INSTRUCTION: &str = "เขียนข้อความถอดเสียงนี้ใหม่ให้เป็นข้อความที่ผู้พูดตั้งใจจะพิมพ์";
@@ -124,6 +124,10 @@ const LONGEST: usize = 1200;
 const TAKEN_BACK_MOST: usize = 70;
 const GONE_MOST: f64 = 0.6;
 /// How far apart the sound of a term and of the words it replaces may be.
+/// The model's answer is checked with vowels heard too ([`vowel_apart`]):
+/// ordinary words with a term's consonants are not the term (ทุกคืน and
+/// `token`). The terms shown to the model are picked by consonants alone
+/// ([`near`]), as in the lists it was trained with.
 const SOUND_MOST: f64 = 0.3;
 /// The most transcript words one term may replace.
 const TERM_WORDS_MOST: usize = 6;
@@ -341,9 +345,9 @@ fn counts(phrase: &str, number: usize, of: usize) -> bool {
     bare || (number > 1 && NEXT.contains(&phrase)) || (number == of && number > 1 && phrase == LAST)
 }
 
-/// Whether the words `said` may be the term: they sound like it.
+/// Whether the words `said` may be the term: they sound like it, vowels too.
 fn sounds_like(said: &str, term: &str) -> bool {
-    sound_apart(said, term) <= SOUND_MOST
+    vowel_apart(said, term) <= SOUND_MOST
 }
 
 /// One step of laying the answer over the transcript.
@@ -616,7 +620,7 @@ pub fn settle(transcript: &str, answer: &str, vocabulary: &[String]) -> Smart {
         for from in k..end {
             for to in from + 1..=end {
                 let original = original_words(&pieces, from, to);
-                let far = sound_apart(&original, term);
+                let far = vowel_apart(&original, term);
                 if far <= SOUND_MOST {
                     fits.push((far, apart(&original, term, true), from, to));
                 }
@@ -1417,6 +1421,21 @@ mod tests {
             "งานเยอะมากต้องเพิ่ม queue มารับก่อน"
         );
         assert!(sounds_like("เช็คซ้ำ", "checksum"));
+    }
+
+    #[test]
+    fn a_term_over_ordinary_words_with_its_consonants_stays_out() {
+        // ทุกคืน has the consonants of `token`, not its vowels.
+        let said = "ผมออกไปวิ่งทุกคืนก่อนนอน";
+        assert_eq!(
+            settled(said, "ผมออกไปวิ่ง token ก่อนนอน", &["token"]),
+            (said.to_string(), "noReason->standard")
+        );
+        // The term misheard keeps them.
+        assert_eq!(
+            settled("ขอโทเคนใหม่หน่อยครับ", "ขอ token ใหม่หน่อยครับ", &["token"]).0,
+            "ขอ token ใหม่หน่อยครับ"
+        );
     }
 
     #[test]
