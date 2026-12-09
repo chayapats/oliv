@@ -23,7 +23,9 @@ pub struct Args {
     /// `settled`, with its `flag`.
     #[arg(long)]
     answers: Option<PathBuf>,
-    /// JSON lines of `said` and `term`: writes how far apart each pair sounds.
+    /// JSON lines of `said` and `term`: writes how far apart each pair sounds
+    /// (`apart`; `vowels` with vowels heard too, from the sounds `heard` and
+    /// `term_heard`).
     #[arg(long)]
     pairs: Option<PathBuf>,
     /// JSON lines of `id`, `before` and `after` (a text and its cleanup):
@@ -87,11 +89,16 @@ pub fn run(args: Args) -> Result<()> {
             .filter(|l| !l.trim().is_empty())
         {
             let mut pair: Value = serde_json::from_str(line)?;
-            let far = oliv_pipeline::rewrite::sound_distance(
-                pair["said"].as_str().unwrap_or_default(),
-                pair["term"].as_str().unwrap_or_default(),
+            let (said, term) = (
+                pair["said"].as_str().unwrap_or_default().to_owned(),
+                pair["term"].as_str().unwrap_or_default().to_owned(),
             );
+            let far = oliv_pipeline::rewrite::sound_distance(&said, &term);
             pair["apart"] = json!((far * 1000.0).round() / 1000.0);
+            let vowels = oliv_pipeline::sound::vowel_apart(&said, &term);
+            pair["vowels"] = json!((vowels * 1000.0).round() / 1000.0);
+            pair["heard"] = json!(oliv_pipeline::sound::vowel_spelling(&said));
+            pair["term_heard"] = json!(oliv_pipeline::sound::vowel_spelling(&term));
             rows.push(pair);
         }
         return write_json(&args.out, &Value::Array(rows));

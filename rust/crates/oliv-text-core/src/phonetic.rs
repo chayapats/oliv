@@ -265,6 +265,20 @@ fn foldable_term(term: &str) -> bool {
             .all(|c| !c.is_alphabetic() || c.is_ascii_alphabetic())
 }
 const MIN_WORD_FOLD_LEN: usize = 4;
+/// How far apart, vowels heard too ([`crate::sound::vowel_apart`]), a term
+/// and the words it replaces may sound. The skeleton above leaves vowels out,
+/// so ordinary words with a term's consonants matched it (ทุกคืน for token,
+/// Uppsala for App Store); a misheard term keeps most of its vowels.
+/// Measured on Thai ContextASR Bench lists and a 170-term vocabulary.
+const VOWELS_MAX: f64 = 0.25;
+/// The same for [`correct_with_latin_names`], which matches whole Thai words:
+/// the name's vowels must be the Thai's (คลองเตย and Khlong Toei; not นิทาน
+/// and Notion).
+const NAME_VOWELS_MAX: f64 = 0.1;
+
+fn vowels_fit(said: &str, term: &str, most: f64) -> bool {
+    crate::sound::vowel_apart(said, term) <= most
+}
 
 pub fn correct_with_vocab(text: &str, vocab_terms: &[String]) -> VocabResult {
     correct_with_vocab_guarded(text, vocab_terms, Guard::default())
@@ -355,6 +369,7 @@ pub fn correct_with_vocab_guarded(text: &str, vocab_terms: &[String], guard: Gua
                     && consonant_coverage(best, &wf) >= CONS_COVERAGE
                     && digits_compatible(&toks.concat(), best)
                     && !(sc.len() >= 2 && sc[1].0 - d1 < FUZZY_MARGIN)
+                    && vowels_fit(&toks.concat(), best, VOWELS_MAX)
                 {
                     proposals.push((d1, start, end, best));
                 }
@@ -420,6 +435,7 @@ pub fn correct_with_vocab_guarded(text: &str, vocab_terms: &[String], guard: Gua
                 && consonant_coverage(best, &wf) >= CONS_COVERAGE
                 && digits_compatible(&toks, best)
                 && !(sc.len() >= 2 && sc[1].0 - d1 < FUZZY_MARGIN)
+                && vowels_fit(&toks, best, VOWELS_MAX)
             {
                 proposals.push((d1, start, end, best));
             }
@@ -799,7 +815,9 @@ pub fn correct_with_latin_names(text: &str, vocab_terms: &[String]) -> VocabResu
                 .map(|(t, _)| *t)
                 .collect();
             // Two different listed names with this sound: ambiguous, leave it.
-            if let [term] = matches[..] {
+            if let [term] = matches[..]
+                && vowels_fit(&surface, term, NAME_VOWELS_MAX)
+            {
                 proposals.push((spans[idx[a]].0, spans[idx[a + w - 1]].1, term));
             }
         }
@@ -880,6 +898,34 @@ mod thai_vocab_tests {
         assert_eq!(
             fix("Grafana, คูเบอร์เนติส", &["Kubernetes", "Nan"]),
             "Grafana, Kubernetes"
+        );
+    }
+    #[test]
+    fn a_listed_term_needs_its_vowels_too() {
+        let fix = |text: &str, vocab: &[&str]| {
+            let vocab: Vec<String> = vocab.iter().map(|s| s.to_string()).collect();
+            let (text, _, _) = correct_with_vocab(text, &vocab);
+            correct_with_latin_names(&text, &vocab).0
+        };
+        // The term's consonants with other vowels: ordinary Thai words.
+        assert_eq!(
+            fix("ผมออกไปวิ่งทุกคืนก่อนนอน", &["token"]),
+            "ผมออกไปวิ่งทุกคืนก่อนนอน"
+        );
+        assert_eq!(fix("แม่เล่านิทานให้ฟัง", &["Notion"]), "แม่เล่านิทานให้ฟัง");
+        // English the recogniser wrote right is not a listed term.
+        assert_eq!(
+            fix("เราไปเที่ยว Uppsala มา", &["App Store"]),
+            "เราไปเที่ยว Uppsala มา"
+        );
+        // The term in Thai letters still is.
+        assert_eq!(
+            fix("ช่วยกดอินสตอลให้หน่อย", &["install"]),
+            "ช่วยกด install ให้หน่อย"
+        );
+        assert_eq!(
+            fix("ตลาดคลองเตยเลย", &["Khlong Toei"]),
+            "ตลาด Khlong Toei เลย"
         );
     }
     #[test]
@@ -1013,8 +1059,9 @@ mod transient_tests {
 
     #[test]
     fn lower_case_english_is_not_an_on_screen_name() {
+        // Its vowels are not the name's either, so a listed one is no match.
         let (listed, screen) = latin("อย่าลืม change ชื่อไฟล์นะ", &["Chiang Mai"]);
-        assert_eq!(listed, "อย่าลืม Chiang Mai ชื่อไฟล์นะ");
+        assert_eq!(listed, "อย่าลืม change ชื่อไฟล์นะ");
         assert_eq!(screen, "อย่าลืม change ชื่อไฟล์นะ");
         let (listed, screen) = latin("คุยกับทีม marketing แล้ว", &["Marketing"]);
         assert_eq!(listed, "คุยกับทีม Marketing แล้ว");
@@ -1031,8 +1078,9 @@ mod transient_tests {
 
     #[test]
     fn latin_snaps_need_a_closer_sound() {
+        // Not even a listed one: the vowels differ.
         let (listed, screen) = latin("เครื่องนี้ใช้ระบบ Lifting ใหม่", &["Lufthansa"]);
-        assert_eq!(listed, "เครื่องนี้ใช้ระบบ Lufthansa ใหม่");
+        assert_eq!(listed, "เครื่องนี้ใช้ระบบ Lifting ใหม่");
         assert_eq!(screen, "เครื่องนี้ใช้ระบบ Lifting ใหม่");
         let (listed, screen) = latin("โอนผ่านแบงค์กิมได้ไหม", &["Bangkok"]);
         assert_eq!(listed, "โอนผ่าน Bangkok ได้ไหม");
