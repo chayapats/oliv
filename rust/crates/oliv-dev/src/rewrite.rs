@@ -129,9 +129,30 @@ pub fn run(args: Args) -> Result<()> {
         asked += usize::from(ask);
         shown += listed.len();
         let words = oliv_pipeline::tokenize::word_tokenize(raw, false);
+        // How close every term comes (for choosing what the model is shown).
+        let vocabulary = own.as_deref().unwrap_or(&terms);
+        let round = |far: f64| {
+            if far > 1.0 {
+                json!(null)
+            } else {
+                json!((far * 1000.0).round() / 1000.0)
+            }
+        };
+        let near: Vec<Value> = oliv_pipeline::rewrite::near(raw, vocabulary)
+            .iter()
+            .filter(|n| n.written || n.ordinary <= 1.0 || n.unknown <= 1.0)
+            .map(|n| {
+                json!([
+                    vocabulary[n.term],
+                    n.written,
+                    round(n.ordinary),
+                    round(n.unknown)
+                ])
+            })
+            .collect();
         rows.push(
             json!({"id": case["id"], "raw": raw, "listed": listed, "asked": ask, "words": words,
-            "content": content(raw, &listed)}),
+            "near": near, "content": content(raw, &listed)}),
         );
     }
     println!(

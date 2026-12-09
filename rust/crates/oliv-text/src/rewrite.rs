@@ -851,10 +851,23 @@ fn original_words(pieces: &[String], from: usize, to: usize) -> String {
 /// The most terms the model is shown.
 const SHORTLIST_MOST: usize = 40;
 
-/// The terms of `vocabulary` that some words of the transcript may be: they
-/// sound alike, or the transcript writes the term already in another case or
-/// spacing. The model is shown these and no others, closest first.
-pub fn shortlist(transcript: &str, vocabulary: &[String]) -> Vec<String> {
+/// How close a vocabulary term comes to some words of the transcript.
+#[derive(Clone, Copy, Debug)]
+pub struct Near {
+    /// The term's place in the vocabulary.
+    pub term: usize,
+    /// The transcript writes the term already, in another case or spacing.
+    pub written: bool,
+    /// The closest stretch of ordinary Thai words (0 the same sound, 1 nothing
+    /// alike; `f64::MAX` none).
+    pub ordinary: f64,
+    /// The closest stretch holding a word Thai does not have: the recogniser
+    /// wrote a sound there, not a word.
+    pub unknown: f64,
+}
+
+/// [`Near`] for every term of `vocabulary`.
+pub fn near(transcript: &str, vocabulary: &[String]) -> Vec<Near> {
     let words: Vec<String> = word_tokenize(transcript, false);
     let ordinary: Vec<bool> = words
         .iter()
@@ -883,31 +896,50 @@ pub fn shortlist(transcript: &str, vocabulary: &[String]) -> Vec<String> {
             });
         }
     }
-    let mut found: Vec<(f64, &String)> = Vec::new();
-    for term in vocabulary {
+    let mut all = Vec::with_capacity(vocabulary.len());
+    for (t, term) in vocabulary.iter().enumerate() {
         let wanted = letters(term);
+        let mut near = Near {
+            term: t,
+            written: false,
+            ordinary: f64::MAX,
+            unknown: f64::MAX,
+        };
         if wanted.is_empty() {
+            all.push(near);
             continue;
         }
         let (heard, longest) = (Heard::new(term), 3 * chars(&wanted) + 6);
-        let mut closest = f64::MAX;
         for window in windows.iter().filter(|w| chars(&w.letters) <= longest) {
-            let far = if window.letters == wanted {
+            if window.letters == wanted {
                 // Written already: shown only when the spelling differs.
-                if window.said == *term { f64::MAX } else { 0.0 }
+                near.written |= window.said != *term;
+                continue;
+            }
+            let far = window.heard.apart(&heard, false);
+            if window.ordinary {
+                near.ordinary = near.ordinary.min(far);
             } else {
-                // Ordinary Thai words are a term only when they sound just like it.
-                let far = window.heard.apart(&heard, false);
-                if far > 0.0 && window.ordinary {
-                    f64::MAX
-                } else {
-                    far
-                }
-            };
-            closest = closest.min(far);
+                near.unknown = near.unknown.min(far);
+            }
         }
+        all.push(near);
+    }
+    all
+}
+
+/// The terms of `vocabulary` that some words of the transcript may be: they
+/// sound alike, or the transcript writes the term already in another case or
+/// spacing. The model is shown these and no others, closest first.
+pub fn shortlist(transcript: &str, vocabulary: &[String]) -> Vec<String> {
+    let mut found: Vec<(f64, &String)> = Vec::new();
+    for near in near(transcript, vocabulary) {
+        // Ordinary Thai words are a term only when they sound just like it.
+        let ordinary = if near.ordinary > 0.0 { f64::MAX } else { 0.0 };
+        let written = if near.written { 0.0 } else { f64::MAX };
+        let closest = near.unknown.min(ordinary).min(written);
         if closest <= SOUND_MOST {
-            found.push((closest, term));
+            found.push((closest, &vocabulary[near.term]));
         }
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1435,5 +1467,18 @@ mod tests {
             "เปิดพูลรีเควสให้แล้วครับ",
             &vocabulary(&["pull request"])
         ));
+    }
+
+    #[test]
+    fn the_model_is_shown_only_the_terms_some_words_sound_like() {
+        // `แคปชั่น` sounds like `caption`; nothing here sounds like the others.
+        let listed = vocabulary(&["Kubernetes", "thumbnail", "caption"]);
+        let transcript = "ทำภาพหน้าปกใหม่แล้วแก้แคปชั่นให้ด้วยนะครับ";
+        assert_eq!(shortlist(transcript, &listed), vocabulary(&["caption"]));
+        let near = near(transcript, &listed);
+        assert!(near[2].ordinary.min(near[2].unknown) <= SOUND_MOST);
+        assert!(near[0].ordinary.min(near[0].unknown) > SOUND_MOST);
+        assert!(near[1].ordinary.min(near[1].unknown) > SOUND_MOST);
+        assert!(near.iter().all(|n| !n.written));
     }
 }
