@@ -382,3 +382,32 @@ fn a_counted_word_said_again_to_start_the_first_item_is_not_a_repeated_word() {
     // A word doubled on purpose still is one.
     assert_eq!(dictated("ช่วยทำให้เสร็จเร็วเร็วหน่อยนะ"), "ช่วยทำให้เสร็จเร็วๆหน่อยนะ");
 }
+
+#[test]
+fn after_the_trained_model_answered_a_listed_term_is_not_written_over_ordinary_words() {
+    let said = "ผมออกไปวิ่งทุกคืนก่อนนอนครับ";
+    let listed = |smart| Options {
+        smart,
+        vocabulary: vec!["token".to_string()],
+        ..Options::default()
+    };
+    // The model was shown `token` and left `ทุกคืน` alone.
+    let kept = local::clean(said, Some(6.), &listed(true), true, &Trained(said));
+    assert_eq!(kept.outcome.smart_flag, "same");
+    assert!(kept.outcome.final_text.contains("ทุกคืน"));
+    assert!(!kept.outcome.final_text.contains("token"));
+
+    // A term the model wrote stays, and is not written again over the
+    // words beside it that sound like it.
+    let said = "เดี๋ยวผมส่งโทเคนให้ทุกคืนครับ";
+    let written = local::clean(
+        said,
+        Some(6.),
+        &listed(true),
+        true,
+        &Trained("เดี๋ยวผมส่ง token ให้ทุกคืนครับ"),
+    );
+    assert_eq!(written.outcome.smart_flag, "ok");
+    assert!(written.outcome.final_text.contains("token"));
+    assert!(written.outcome.final_text.contains("ทุกคืน"));
+}

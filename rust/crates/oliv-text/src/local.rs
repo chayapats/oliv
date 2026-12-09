@@ -55,7 +55,7 @@ pub fn clean(
             return rewritten(&t, &meant, opts, format, llm);
         }
     }
-    let mut out = standard(t, opts, format, llm);
+    let mut out = standard(t, opts, format, llm, opts.effective_vocabulary());
     if smart && !is_blank(&out.outcome.final_text) {
         // No trained model here: the older Smart mode, on the standard text.
         let meant = crate::flow::apply(&out.outcome.final_text, llm);
@@ -81,13 +81,28 @@ fn rewritten(
     };
     let mut out = LocalOutcome::default();
     let mut text = Vec::with_capacity(lines.len());
+    // The model read the transcript and answered (whatever was kept of it).
+    let answered = !matches!(
+        meant.flag,
+        "none" | "lines" | "long" | "error->standard" | "unfinished->standard"
+    );
     for line in &lines {
         let (number, body) = if lines.len() > 1 {
             numbered(line)
         } else {
             ("", *line)
         };
-        let one = standard(body.to_string(), opts, format, llm);
+        // The model read the transcript with the vocabulary before it and
+        // wrote the terms it found. The standard path is not told of the
+        // vocabulary again: it writes a term over ordinary words that sound
+        // like one (`ทุกคืน` as `token`), words the model was shown the term
+        // for and left alone.
+        let vocabulary = if answered {
+            Vec::new()
+        } else {
+            opts.effective_vocabulary()
+        };
+        let one = standard(body.to_string(), opts, format, llm, vocabulary);
         out.format_commands_fired += one.format_commands_fired;
         let (all, o) = (&mut out.outcome, one.outcome);
         all.llm_ran |= o.llm_ran;
@@ -126,7 +141,13 @@ fn numbered(line: &str) -> (&str, &str) {
 }
 
 /// The standard path on a transcript that passed the gates.
-fn standard(mut t: String, opts: &Options, format: bool, llm: &dyn Llm) -> LocalOutcome {
+fn standard(
+    mut t: String,
+    opts: &Options,
+    format: bool,
+    llm: &dyn Llm,
+    vocabulary: Vec<String>,
+) -> LocalOutcome {
     let mut out = LocalOutcome::default();
     let mut across_fillers = Default::default();
     if opts.remove_fillers && !is_blank(&t) {
@@ -142,7 +163,6 @@ fn standard(mut t: String, opts: &Options, format: bool, llm: &dyn Llm) -> Local
     };
     out.format_commands_fired = separators.len();
     let mut cleaned = Vec::new();
-    let vocabulary = opts.effective_vocabulary();
     for mut segment in segments {
         let ran_cleanup = opts.cleanup && !is_blank(&segment);
         let mut corrected = Vec::new();
