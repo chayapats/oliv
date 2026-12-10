@@ -9,8 +9,27 @@
 //! again in shorter pieces (`Engine::piece`). A live preview can be stopped
 //! part way (`Engine::transcribe_until`).
 //!
+//! A second addition: asked to ([`Options::plain`]), a window is decoded a
+//! second time from the same encoder run for plain words, without
+//! punctuation and capitals. Asked for those, the decoder writes English
+//! said inside Thai less well (`Pool Request`, `Bill` for build, or Thai
+//! letters); the plain words are the better transcript, and the first
+//! decode says where the speaker paused and which words are acronyms
+//! ([`merge`]).
+//!
+//! # What a caller does
+//!
+//! Every OLIV app (Mac, iPhone, Windows) types the same words this way:
+//!
+//! - A dictation: decode with `Options { plain: true, ..Default::default() }`
+//!   and type [`Transcript::dictation`].
+//! - A live preview: decode once with `Options { pnc: false,
+//!   ..Default::default() }` and show [`Transcript::text`]: the same plain
+//!   words, at the cost of one decode.
+//!
 //! ONNX Runtime is loaded at run time from a dynamic library ([`init`]).
 
+pub mod merge;
 pub mod sp;
 pub mod window;
 
@@ -110,6 +129,10 @@ pub struct Options {
     pub pnc: bool,
     /// Numbers written as digits.
     pub itn: bool,
+    /// Decode each window once more without punctuation and capitals, from
+    /// the same encoder run ([`Transcript::plain`]). It costs a second
+    /// decode, not a second encoder run.
+    pub plain: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -117,6 +140,7 @@ impl Default for Options {
             language: None,
             pnc: true,
             itn: false,
+            plain: false,
         }
     }
 }
@@ -133,6 +157,25 @@ pub struct Transcript {
     /// decoded shorter.
     pub dropped: usize,
     pub tokens: Vec<u32>,
+    /// The same audio decoded for plain words, when [`Options::plain`] asked.
+    pub plain: Option<String>,
+}
+
+impl Transcript {
+    /// What OLIV types for a dictation, trimmed. With [`Options::plain`]:
+    /// the plain words with the pauses and acronyms of [`Transcript::text`]
+    /// ([`merge`]), unless the dictation is English alone, which is typed
+    /// as decoded, a sentence with its capital and stop. Without it:
+    /// [`Transcript::text`].
+    pub fn dictation(&self) -> String {
+        match &self.plain {
+            Some(words) if !merge::english_alone(&self.text) => {
+                let words = merge::with_pauses(words, &self.text);
+                merge::with_acronyms(&words, &self.text).trim().to_string()
+            }
+            _ => self.text.trim().to_string(),
+        }
+    }
 }
 
 struct Vocab {
@@ -285,12 +328,23 @@ impl Engine {
         options: &Options,
         stop: &dyn Fn() -> bool,
     ) -> Result<Transcript, String> {
-        let prompt = self.prompt(options)?;
+        let mut prompts = vec![self.prompt(options)?];
+        if options.plain {
+            prompts.push(self.prompt(&Options {
+                pnc: false,
+                ..options.clone()
+            })?);
+        }
         let cuts = window::windows(x);
         let mut tokens = Vec::new();
+        let mut plain = Vec::new();
         let mut runs = Runs::default();
         for &(a, b) in &cuts {
-            tokens.extend(self.piece(&x[a..b], &prompt, HALVINGS, &mut runs, stop)?);
+            let mut decodes = self
+                .piece(&x[a..b], &prompts, HALVINGS, &mut runs, stop)?
+                .into_iter();
+            tokens.extend(decodes.next().unwrap_or_default());
+            plain.extend(decodes.next().unwrap_or_default());
         }
         // language tags are ids 18-36 (`spec.V1_LANGS`)
         let language = tokens
@@ -305,13 +359,19 @@ impl Engine {
             });
         let tokens: Vec<u32> = tokens.iter().map(|v| *v as u32).collect();
         // the model's own decoding rule: byte and text pieces only, in one call
-        let kept: Vec<u32> = tokens
-            .iter()
-            .copied()
-            .filter(|v| *v >= 256 && !(512..self.vocab.text0).contains(v))
-            .collect();
+        let text0 = self.vocab.text0;
+        let written = |ids: &mut dyn Iterator<Item = u32>| -> Vec<u32> {
+            ids.filter(|v| *v >= 256 && !(512..text0).contains(v))
+                .collect()
+        };
+        let kept = written(&mut tokens.iter().copied());
+        let plain = options.plain.then(|| {
+            self.tokenizer
+                .decode(&written(&mut plain.iter().map(|v| *v as u32)))
+        });
         Ok(Transcript {
             text: self.tokenizer.decode(&kept),
+            plain,
             language,
             windows: cuts.len(),
             capped: runs.away > 0,
@@ -320,43 +380,49 @@ impl Engine {
         })
     }
 
-    /// The tokens of one stretch of audio. A greedy decode can fall into
-    /// repeating a phrase until the token limit, and the words of the whole
-    /// window are lost to it (seen on a 28 s window of continuous speech).
+    /// The tokens of one stretch of audio, one list for each prompt. A
+    /// greedy decode can fall into repeating a phrase until the token limit,
+    /// and the words of the whole window are lost to it (seen on a 28 s
+    /// window of continuous speech).
     /// Such a stretch is decoded again as two halves that meet in a pause,
     /// at most `halvings` times over; a piece that still runs away is left
     /// out rather than typed.
     fn piece(
         &mut self,
         x: &[f32],
-        prompt: &[i64],
+        prompts: &[Vec<i64>],
         halvings: usize,
         runs: &mut Runs,
         stop: &dyn Fn() -> bool,
-    ) -> Result<Vec<i64>, String> {
-        let t = self.window(x, prompt, stop)?;
-        if t.len() < MAX_NEW || t.last() == Some(&self.vocab.eot) {
-            return Ok(t);
+    ) -> Result<Vec<Vec<i64>>, String> {
+        let decodes = self.window(x, prompts, stop)?;
+        let ended = |t: &Vec<i64>| t.len() < MAX_NEW || t.last() == Some(&self.vocab.eot);
+        if decodes.iter().all(ended) {
+            return Ok(decodes);
         }
         runs.away += 1;
         if halvings == 0 || x.len() < 2 * PIECE_LEAST {
             runs.dropped += 1;
-            return Ok(Vec::new());
+            return Ok(vec![Vec::new(); prompts.len()]);
         }
         let cut = window::split(x).clamp(PIECE_LEAST, x.len() - PIECE_LEAST);
-        let mut tokens = self.piece(&x[..cut], prompt, halvings - 1, runs, stop)?;
-        tokens.extend(self.piece(&x[cut..], prompt, halvings - 1, runs, stop)?);
-        Ok(tokens)
+        let mut decodes = self.piece(&x[..cut], prompts, halvings - 1, runs, stop)?;
+        let rest = self.piece(&x[cut..], prompts, halvings - 1, runs, stop)?;
+        for (tokens, more) in decodes.iter_mut().zip(rest) {
+            tokens.extend(more);
+        }
+        Ok(decodes)
     }
 
     /// One window: encoder, cross-attention keys and values, then greedy
-    /// decoding (prefill on the prompt, one token per step).
+    /// decoding (prefill on the prompt, one token per step) once for each
+    /// prompt.
     fn window(
         &mut self,
         x: &[f32],
-        prompt: &[i64],
+        prompts: &[Vec<i64>],
         stop: &dyn Fn() -> bool,
-    ) -> Result<Vec<i64>, String> {
+    ) -> Result<Vec<Vec<i64>>, String> {
         let stopped = || {
             if stop() {
                 Err(STOPPED.to_string())
@@ -396,8 +462,29 @@ impl Engine {
             }
         }
         drop(cross);
-        stopped()?;
+        let mut decodes = Vec::with_capacity(prompts.len());
+        for prompt in prompts {
+            stopped()?;
+            decodes.push(self.generate(prompt, &cross_add, &cross_kv, stop)?);
+        }
+        Ok(decodes)
+    }
 
+    /// Greedy decoding of one prompt over a window's cross-attention values.
+    fn generate(
+        &mut self,
+        prompt: &[i64],
+        cross_add: &DynValue,
+        cross_kv: &[(String, DynValue)],
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<i64>, String> {
+        let stopped = || {
+            if stop() {
+                Err(STOPPED.to_string())
+            } else {
+                Ok(())
+            }
+        };
         let p = prompt.len();
         let layers = self.layers;
         let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue)> = vec![
@@ -407,7 +494,7 @@ impl Engine {
                     .map_err(err)?
                     .into(),
             ),
-            ("cross_add".into(), (&cross_add).into()),
+            ("cross_add".into(), cross_add.into()),
         ];
         inputs.extend(
             cross_kv
@@ -442,7 +529,7 @@ impl Engine {
                         .map_err(err)?
                         .into(),
                 ),
-                ("cross_add".into(), (&cross_add).into()),
+                ("cross_add".into(), cross_add.into()),
             ];
             inputs.extend(past.iter().map(|(n, v)| (Cow::from(n.as_str()), v.into())));
             inputs.extend(
@@ -489,4 +576,47 @@ fn presents(
         }
     }
     Ok(past)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heard(text: &str, plain: Option<&str>) -> Transcript {
+        Transcript {
+            text: text.into(),
+            language: None,
+            windows: 1,
+            capped: false,
+            dropped: 0,
+            tokens: Vec::new(),
+            plain: plain.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_dictation_types_the_plain_words_with_the_pauses_and_acronyms() {
+        let t = heard(
+            " ช่วยเปิด Pool Request ให้หน่อยครับ แล้วค่อย Merge ตอน CI ผ่าน ",
+            Some(" ช่วยเปิด pull request ให้หน่อยครับแล้วค่อย merge ตอน ci ผ่าน "),
+        );
+        assert_eq!(
+            t.dictation(),
+            "ช่วยเปิด pull request ให้หน่อยครับ แล้วค่อย merge ตอน CI ผ่าน"
+        );
+    }
+
+    #[test]
+    fn english_alone_is_typed_with_its_capitals_and_stop() {
+        let t = heard(
+            " Please send the draft by Friday. ",
+            Some(" please send the draft by friday "),
+        );
+        assert_eq!(t.dictation(), "Please send the draft by Friday.");
+    }
+
+    #[test]
+    fn without_the_plain_decode_the_text_is_typed() {
+        assert_eq!(heard(" ไว้คุยกันใหม่ ", None).dictation(), "ไว้คุยกันใหม่");
+    }
 }

@@ -4,6 +4,10 @@
 //! benchmark's OpenSpeech runner did. Prints counts only, never text.
 //!
 //! transcribe_manifest MODEL_DIR TOKENIZER ORT_DYLIB MANIFEST OUT [THREADS] [LIMIT]
+//!
+//! `OLIV_OPENSPEECH_PLAIN=1` decodes as OLIV does for a dictation
+//! (`Options::plain`) and writes `Transcript::dictation`: the words an OLIV
+//! app types before its text rules. Without it, the punctuated decode.
 use serde_json::{Value, json};
 use std::io::BufRead;
 use std::time::Instant;
@@ -40,20 +44,23 @@ fn main() {
         .map(|l| serde_json::from_str(&l).unwrap())
         .take(if limit > 0 { limit } else { usize::MAX })
         .collect();
+    let plain = std::env::var("OLIV_OPENSPEECH_PLAIN").as_deref() == Ok("1");
+    let options = oliv_openspeech::Options {
+        plain,
+        ..Default::default()
+    };
     let (mut clips, mut audio_s, mut decode_s, mut capped, mut dropped) =
         (Vec::new(), 0.0, 0.0, 0, 0);
     for (i, r) in rows.iter().enumerate() {
         let x = pcm(r["path"].as_str().unwrap());
         let t = Instant::now();
-        let out = engine
-            .transcribe(&x, &oliv_openspeech::Options::default())
-            .unwrap();
+        let out = engine.transcribe(&x, &options).unwrap();
         let dt = t.elapsed().as_secs_f64();
         decode_s += dt;
         audio_s += x.len() as f64 / 16000.0;
         capped += usize::from(out.capped);
         dropped += out.dropped;
-        let text = out.text.trim().to_string();
+        let text = out.dictation();
         let id = r["id"].as_str().unwrap();
         let bucket: String = id.chars().take_while(|c| c.is_ascii_lowercase()).collect();
         clips.push(json!({"id": id, "bucket": if bucket.is_empty() { id.to_string() } else { bucket },
@@ -69,7 +76,12 @@ fn main() {
             );
         }
     }
-    let report = json!({"label": "openspeech-rust-int8", "runtime": "oliv-openspeech", "engine": "visai-openspeech-int8",
+    let label = if plain {
+        "openspeech-rust-int8-plain"
+    } else {
+        "openspeech-rust-int8"
+    };
+    let report = json!({"label": label, "runtime": "oliv-openspeech", "engine": "visai-openspeech-int8",
         "cleanup_model": null, "manifest": a[4], "model_load_s": load_s, "audio_s": audio_s, "decode_s": decode_s,
         "threads": threads, "latency_scope": "ASR only, one clip at a time", "metric_version": "newmm_nfc_v1",
         "clips": clips, "missing": []});
