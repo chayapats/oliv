@@ -687,7 +687,22 @@ fn read_requests(mut reader: impl BufRead, cancel: impl Fn(u64), requests: mpsc:
     }
 }
 
+/// Microsoft's ONNX Runtime keeps usage events of its own unless told not to
+/// before it starts: version 1.32 writes a device id and a queue of events
+/// (the machine's model, system and processor, the providers it loaded) under
+/// `Microsoft/DeveloperTools/.onnxruntime` in the user's Application Support
+/// folder, addressed to `mobile.events.data.microsoft.com`. Turning telemetry
+/// off on the environment (`oliv_openspeech::init`) comes after the store is
+/// written. With `ORT_DISABLE_TELEMETRY` set when the library starts, it
+/// writes nothing.
+fn keep_onnx_runtime_quiet() {
+    // SAFETY: called as the first statement of `main`, when this process has
+    // no other thread that could read or write the environment.
+    unsafe { std::env::set_var("ORT_DISABLE_TELEMETRY", "1") };
+}
+
 fn main() {
+    keep_onnx_runtime_quiet();
     // Panic details can include user inputs; stdout remains protocol-only.
     std::panic::set_hook(Box::new(|_| eprintln!("OLIV Rust worker failed")));
     let once = std::env::args().any(|a| a == "--once");
