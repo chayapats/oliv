@@ -24,6 +24,21 @@ if (-not $InstallDir) {
 }
 $InstallDir = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir))
 $destinationExe = Join-Path $InstallDir 'oliv.exe'
+
+function Invoke-WhileLocked([scriptblock]$Action) {
+    # On ARM64 Windows the x64 emulator's cache service keeps an x64 oliv.exe
+    # open for a moment after it exits (0.1-0.7 s measured), so removing it just
+    # after the daemon or a command stopped can fail once. Retry for a while.
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ($true) {
+        try { & $Action; return } catch {
+            $e = $_.Exception
+            while ($e -and -not ($e -is [IO.IOException] -or $e -is [UnauthorizedAccessException])) { $e = $e.InnerException }
+            if (-not $e -or [DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
 $launcher = Join-Path $InstallDir 'start-oliv.ps1'
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -46,7 +61,7 @@ $installed = @('oliv.exe', 'start-oliv.ps1', 'uninstall-client.ps1', 'config.exa
     'onnxruntime.dll', 'ONNXRUNTIME-LICENSE.txt', 'ONNXRUNTIME-ThirdPartyNotices.txt')
 foreach ($name in $installed) {
     $file = Join-Path $InstallDir $name
-    if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
+    if (Test-Path -LiteralPath $file -PathType Leaf) { Invoke-WhileLocked { Remove-Item -LiteralPath $file -Force } }
 }
 if ((Test-Path -LiteralPath $InstallDir -PathType Container) -and
     @(Get-ChildItem -LiteralPath $InstallDir -Force).Count -eq 0) {

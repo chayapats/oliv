@@ -56,9 +56,24 @@ function Find-SourceFile([string[]]$Candidates, [string]$Description) {
     throw "Cannot find $Description. Extract the complete release ZIP or build desktop/Cargo.toml first."
 }
 
+function Invoke-WhileLocked([scriptblock]$Action) {
+    # On ARM64 Windows the x64 emulator's cache service keeps an x64 oliv.exe
+    # open for a moment after it exits (0.1-0.7 s measured), so replacing it just
+    # after the daemon or a command stopped can fail once. Retry for a while.
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ($true) {
+        try { & $Action; return } catch {
+            $e = $_.Exception
+            while ($e -and -not ($e -is [IO.IOException] -or $e -is [UnauthorizedAccessException])) { $e = $e.InnerException }
+            if (-not $e -or [DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
 function Copy-IfDifferentPath([string]$Source, [string]$Destination) {
     if (-not [string]::Equals([IO.Path]::GetFullPath($Source), [IO.Path]::GetFullPath($Destination), [StringComparison]::OrdinalIgnoreCase)) {
-        Copy-Item -LiteralPath $Source -Destination $Destination -Force
+        Invoke-WhileLocked { Copy-Item -LiteralPath $Source -Destination $Destination -Force }
     }
 }
 
