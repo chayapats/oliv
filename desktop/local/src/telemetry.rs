@@ -7,11 +7,13 @@
 //! in the user's folders. The C API's `DisableTelemetryEvents`, which
 //! `oliv-openspeech` calls, comes too late to stop that; the variable
 //! [`SWITCH`] set to `1` in the process environment when the library starts
-//! does (no file is written). The Windows builds contain no such store; they
-//! report through Windows' own event tracing, which `DisableTelemetryEvents`
-//! governs. Nothing about a dictation is to leave the computer, so the client
-//! sets the switch first thing in `main`, and [`crate::engine`] refuses to
-//! load the library without it.
+//! does (no file is written). The Windows builds keep no such store (checked
+//! on GitHub's Windows runners, with and without the switch); they write a
+//! start-up event (version, processor, memory size) to Windows' event tracing
+//! instead, which neither the switch nor `DisableTelemetryEvents` stops.
+//! Nothing about a dictation is to leave the computer, so the client sets the
+//! switch first thing in `main`, and [`crate::engine`] refuses to load the
+//! library without it.
 
 /// The variable ONNX Runtime reads when it starts.
 pub const SWITCH: &str = "ORT_DISABLE_TELEMETRY";

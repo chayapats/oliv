@@ -6,6 +6,17 @@ One Rust crate (edition 2024) builds the Linux and Windows clients; `cfg` /
 pending/history and retry are shared. The crate has its own `Cargo.lock`; always pass
 `--locked`. It is not part of the `rust/` workspace used by the macOS app.
 
+Dictation on this computer lives in a second crate of the same workspace,
+[`local/`](../local) (`oliv-local`): the model store and downloader, the ONNX Runtime
+pins, thread choice, the engine, the audio-to-text glue and the optional cleanup
+model (a llama.cpp server on loopback). It has no platform
+backend, so it builds and tests on macOS too (`cargo test -p oliv-local`), which
+the client itself does not. It depends by path on two crates of the Mac app's
+workspace: [`oliv-openspeech`](../../rust/crates/oliv-openspeech) (the speech model
+on ONNX Runtime) and [`oliv-text`](../../rust/crates/oliv-text) (the text
+pipeline). A change to their dependencies needs `desktop/Cargo.lock` updated as
+well, and CI runs this workflow when they change.
+
 ## Tools
 
 | Tool | For |
@@ -68,13 +79,39 @@ cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warning
 mock HTTP server with temporary config/state, the place for protocol, retry and
 history regressions. It never uses real user data.
 
+Tests that need the real speech model are `#[ignore]`d. With a model folder (filled
+by `oliv models download`) and Microsoft's ONNX Runtime library for this computer:
+
+```sh
+OLIV_MODELS_DIR=<models> OLIV_ONNXRUNTIME_DYLIB=<library> \
+  cargo test --locked -p oliv-local --test on_device the_public_clip -- --ignored --nocapture
+OLIV_TEST_MODELS_DIR=<models> OLIV_TEST_ONNXRUNTIME=<library> \
+  cargo test --locked --test cli_workflow on_device_ -- --ignored --test-threads=1
+```
+
+They run the two public recordings in [tests/fixtures](../tests/fixtures/README.md)
+and compare the text exactly, except on an x64 processor without AVX2: there the
+model's arithmetic takes another path and one recording comes out as "Broadsite"
+for "Broad Site", so the text is compared without spaces and letter case (a change
+of spacing or capitals alone goes unnoticed on such a processor; every CI runner
+has AVX2). The engine loads only after `oliv_local::telemetry::switch_off()`, as
+the client's `main` does; the library test calls it too, so run it on its own (a
+name filter, as above). The first test also works on macOS. One of the
+recordings has a name the speech model writes in Thai letters, so the text
+pipeline asks for the cleanup model: the tests answer in its place, and with
+`OLIV_TEST_CLEANUP_URL=http://127.0.0.1:<port>` the first test also sends it to a
+llama.cpp server running Gemma there and prints how long each answer took. The
+desktop workflow has a manual input (`cleanup_model`) that does this on a Windows
+runner: `gh workflow run desktop.yml --ref <branch> -f cleanup_model=true`.
+
 ## From key press to text
 
 | Step | Files and behaviour to preserve |
 |---|---|
 | Command input | Windows: [windows/hotkey.rs](../src/windows/hotkey.rs) + named pipe. Linux: Hyprland binds call the CLI over a Unix socket ([transport.rs](../src/transport.rs)). |
 | Recording | [daemon.rs](../src/daemon.rs) owns state; the backend opens input only while recording and hands mono 16 kHz PCM to the WAV encoder. |
-| Sending | The daemon worker is FIFO; a new clip can be recorded while an older one waits. [api.rs](../src/api.rs) sends the options, holds the request lock and checks the cooldown. |
+| Sending (server) | The daemon worker is FIFO; a new clip can be recorded while an older one waits. [api.rs](../src/api.rs) sends the options, holds the request lock and checks the cooldown. |
+| On this computer | The same worker owns the model ([local.rs](../src/local.rs), `oliv-local`). Key down queues a load ahead of the recording; the model is dropped after `unload_after_minutes` idle, after a panic, or when the config names a server. Text comes back as the same `Reply` a server gives, so pasting, history and `pending/` do not know the difference. One dictation runs at a time under the request lock, shared with `oliv retry`. |
 | Pasting | The paste backend pastes into whatever is focused at paste time, not where recording started. |
 | Storage/recovery | [store.rs](../src/store.rs): history, pending, locks, cooldown. `retry` lives in main.rs. |
 
@@ -107,8 +144,13 @@ at start and again for every clip.
 
 | Key | Meaning / limits |
 |---|---|
-| `[server].url` | Required. HTTPS with rustls/WebPKI roots and hostname verification; HTTP only for loopback/RFC1918/CGNAT; no userinfo/query/fragment; redirects never followed. |
-| `[server].token` | Required printable ASCII without spaces. Never in the example, a command line, a log or a commit. |
+| `[engine].mode` | `"local"` or `"server"`. Absent: `server` when `[server]` is there with a token other than the example's placeholder, else `local`. A missing config file is every default, in local mode. |
+| `[local].threads` | Integer 0–64, default 0: physical cores up to 8 (performance cores on a hybrid processor when there are at least four). |
+| `[local].unload_after_minutes` | Integer 0–1440, default 15; 0 keeps the model loaded. |
+| `[local].cleanup_url` | Optional. Plain HTTP to `127.0.0.1`, `[::1]` or `localhost` (read as `127.0.0.1`) with a port and no path; anything else is an error when the config is read. Never through a proxy. |
+| `[local].cleanup_timeout_seconds` | Integer 1–120, default 15: the longest one answer may take before the rules' text is used. |
+| `[server].url` | Required with `[server]`. HTTPS with rustls/WebPKI roots and hostname verification; HTTP only for loopback/RFC1918/CGNAT; no userinfo/query/fragment; redirects never followed. |
+| `[server].token` | Required with `[server]`: printable ASCII without spaces. Never in the example, a command line, a log or a commit. |
 | `[server].timeout_seconds` | Integer 10–180, default 120: total request deadline. |
 | `[dictate].cleanup`, `remove_fillers`, `thai_format` | Booleans, default `true`. |
 | `[dictate].vocabulary` | Array of strings, default empty. |
@@ -128,6 +170,9 @@ automatically. See [API-MIGRATION.md](API-MIGRATION.md) for the status-code mapp
 | Event | Expected result |
 |---|---|
 | network / timeout / non-200 / `ok:false` / bad reply / cooldown | WAV kept in `pending/`, a notice suggests `oliv retry`. |
+| Local mode: key pressed with no model, a download running, or no ONNX Runtime | A notice names the command; nothing is recorded. |
+| Local mode with `cleanup_url`: the model does not answer, is too slow, or its answer fails a guard | The rules' text is pasted; history records `cleanup_error` and the guard's flag. |
+| Local mode: model or ONNX Runtime fails to load, or decoding fails | WAV kept in `pending/`, the notice names `oliv models` / `oliv retry`. A failed ONNX Runtime load stays failed until the daemon restarts. |
 | LLM error on the server | Server returns deterministic text with `cleanup_error`; the client still pastes it. |
 | `no_speech` or empty final | Notice, nothing pasted. |
 | Transcribed but paste failed | Text in history with `pasted:false`; read it with `oliv last`. Audio is not resent. |
@@ -212,7 +257,9 @@ overwrites the config and backs up `bindings.lua` before its first edit.
 under `desktop/**` (and the workflow itself) and on manual dispatch: a Windows Server
 2022/2025 matrix (format, Clippy, unit/CLI tests, native desktop tests, release
 build, PowerShell 5.1 installer and startup-registry lifecycle, packaged ZIP +
-SHA-256 artifacts kept 14 days) and a Linux job (format, Clippy, tests). Some Windows
+SHA-256 artifacts kept 14 days) and a Linux job (format, Clippy, tests). Both
+dictate the public recordings on the runner and check that ONNX Runtime keeps no
+usage store when the client runs it. Some Windows
 test steps use `continue-on-error` to collect more evidence, and a final gate fails
 the job if any suite failed: check every job, not just the build step, before
 handing out a binary. There is no release publishing, code signing or auto-update

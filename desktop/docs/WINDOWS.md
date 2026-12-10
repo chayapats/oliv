@@ -1,14 +1,18 @@
 # OLIV on Windows
 
-The Windows client is a native port of the Linux client. It uses the same OLIV
-server HTTP contract (`oliv-api`): Thai/English STT, cleanup, vocabulary,
-replacements, pending/history and retry behave the same. No GPU or model runs on
-Windows; the client only records, uploads to your OLIV server and pastes.
+The Windows client is a native port of the Linux client: hold **Right Shift** to
+record, release to dictate and paste, **Escape** while holding to cancel. Speech
+becomes text in one of two places, chosen in `config.toml`:
 
-Target: Windows 10/11 x64, the Windows default microphone, hold **Right Shift** to
-record, release to send and paste, **Escape** while holding to cancel.
+- **On this PC** (the default for a new install): the VISAI OpenSpeech speech model
+  runs on the processor through Microsoft's ONNX Runtime, then OLIV's text rules tidy
+  the result. No server, no account, no GPU. Audio never leaves the PC.
+- **On your own OLIV server** (`oliv-api`): the client only records, uploads and
+  pastes. Vocabulary, replacements, pending/history and retry behave the same.
 
-## Install
+Target: Windows 10/11 x64 and the Windows default microphone.
+
+## Install (dictation on this PC)
 
 1. Download and extract the complete release ZIP (from the `desktop` workflow
    artifacts, see [CI](#ci-and-artifacts)) into a folder, and check its SHA-256.
@@ -18,36 +22,128 @@ record, release to send and paste, **Escape** while holding to cancel.
    powershell -NoProfile -ExecutionPolicy Bypass -File .\install-client.ps1
    ```
 
-3. Open the config with `notepad "$env:APPDATA\oliv\config.toml"` and set
-   `server.url` to your OLIV server's HTTPS base URL (for example
-   `https://oliv.example.com`, without `/v1/dictate`), `server.token` to your
-   individual key, and optionally `timeout_seconds` (10–180, default 120). Do not put
-   the key on a command line or in a commit.
-4. HTTPS certificates are always verified; never disable TLS verification. Plain HTTP
-   is only accepted for loopback/private-network servers.
-5. Choose the default microphone in Windows Settings and allow desktop apps to use
-   the microphone. Then start OLIV:
+   It installs `oliv.exe` and `onnxruntime.dll`, downloads the speech model (about
+   545 MB, once; an interrupted download continues when you run it again) and starts
+   OLIV. `-SkipModel` leaves the model to `oliv.exe models download`.
+3. Choose the default microphone in Windows Settings and allow desktop apps to use
+   the microphone. Hold Right Shift, speak, let go.
 
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Oliv\start-oliv.ps1"
-   & "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" status --json
-   ```
+Check it at any time:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" models        # model files, and whether ONNX Runtime loads
+& "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" status --json
+```
+
+What to expect:
+
+- The first press after a start (or after 15 idle minutes) loads the model. That
+  begins when the key goes down; if it is still loading when you let go, the pill
+  shows กำลังโหลดโมเดล… and then กำลังแปลง….
+- With the model loaded, `oliv.exe` uses about 600 MB of memory and about 650 MB at
+  the peak of a dictation; idle without the model it uses under 40 MB. After
+  `unload_after_minutes` without a dictation (15 by default; `[local]` in the config)
+  the model is unloaded. A 7.7-second sentence takes about 0.4 s to turn into text,
+  after about 1.5 s to load the model. These are from GitHub's Windows Server
+  runners (2 processor cores); the CI log prints them for every run. Nobody has
+  measured a desktop or laptop PC yet.
+- If the model is not downloaded, pressing the key shows a notice naming the
+  command instead of recording.
+- Local mode has no cleanup language model unless you run one, so English words
+  inside Thai sentences are written in Thai letters more often than with a server
+  or the Mac app (figures, and how to add a language model with llama.cpp, in the
+  [README](../README.md#on-this-computer-or-a-server)). Put the words you use in
+  `[dictate] vocabulary`.
+- The exact text can differ slightly between kinds of processor, because the model's
+  arithmetic takes a different path on each. On an x64 processor without AVX2 (older
+  or low-end PCs, such as some Celeron, Pentium and Atom laptops) 33 of 237 public
+  FLEURS recordings came out with some different text, at the same accuracy (8.76%
+  of characters wrong, against 8.72% with AVX2). That was measured under emulation
+  on a Mac; nobody has measured how much slower such a processor is.
+
+### If ONNX Runtime does not load
+
+`onnxruntime.dll` is Microsoft's official build and needs the Microsoft Visual C++
+runtime (`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `MSVCP140.dll`, `MSVCP140_1.dll`).
+Most PCs have it because other programs installed it; a new Windows installation may
+not. (`oliv.exe` itself needs no such runtime.)
+
+When ONNX Runtime does not load and those files are not in the Windows system
+folder, the installer downloads Microsoft's installer for the runtime from
+<https://aka.ms/vs/17/release/vc_redist.x64.exe>, runs it only if Windows confirms
+that Microsoft signed the file, and tells you that Windows may ask for permission:
+that one step installs for the whole PC and needs an administrator. OLIV does not
+ship or copy those files itself. If you decline, have no administrator rights, or
+passed `-NoVCRuntime`, the installer and `oliv.exe models` say that ONNX Runtime
+does not load; install Microsoft's package yourself and run the installer again.
+`-InstallVCRuntime` runs Microsoft's installer even when the files seem to be there.
+
+### Usage data from ONNX Runtime
+
+Microsoft's ONNX Runtime can report usage to Microsoft. OLIV switches that off
+before the library starts (`oliv.exe` sets `ORT_DISABLE_TELEMETRY=1` for itself and
+calls the library's own off switch) and refuses to load the library otherwise. On
+GitHub's Windows runners, with or without that switch, the library keeps no usage
+store on disk (no `Microsoft\DeveloperTools\.onnxruntime` under `%LOCALAPPDATA%`,
+`%APPDATA%`, `%USERPROFILE%`, `%ProgramData%` or `%TEMP%`; CI checks this on every
+run). It does write three events to Windows' event tracing each time it starts,
+the switch or not: `ProcessInfo` (ONNX Runtime version, processor model, number of
+processors, memory size) and two that mark its start-up. Nothing about audio or
+text is in them. `ProcessInfo` is marked as Windows diagnostic data, so whether
+Windows sends it to Microsoft is decided by the PC's diagnostic data setting
+(Settings, Privacy & security, Diagnostics & feedback); OLIV cannot stop it from
+inside, because the library writes it while it starts.
+
+### Licences of what is downloaded
+
+- Speech model: VISAI OpenSpeech (offline, research preview) by VISAI AI,
+  <https://huggingface.co/VISAI-AI/visai-openspeech-offline-flash-preview>, in
+  PyThaiNLP's int8 export,
+  <https://huggingface.co/pythainlp/pythaiasr-visai-openspeech-offline-flash-preview-onnx>.
+  Both CC BY-SA 4.0. OLIV downloads the files from those repositories at pinned
+  revisions, checks each against its SHA-256, and neither changes nor
+  redistributes them; the model cards are kept beside the files.
+- ONNX Runtime 1.32.0 by Microsoft, MIT. `ONNXRUNTIME-LICENSE.txt` and
+  `ONNXRUNTIME-ThirdPartyNotices.txt` are installed beside `onnxruntime.dll`. The
+  installer accepts only the file whose SHA-256 matches Microsoft's release, and
+  `oliv.exe` loads it by its full path (Windows has an older `onnxruntime.dll` of its
+  own in `System32`, which is never used).
+
+## Install (with your own server)
+
+1. Install as above with `-ServerOnly`, which leaves out ONNX Runtime and the
+   speech model.
+2. Open the config with `notepad "$env:APPDATA\oliv\config.toml"`, set
+   `[engine] mode = "server"`, and fill in `[server]`: `url` is your OLIV server's
+   HTTPS base URL (for example `https://oliv.example.com`, without `/v1/dictate`),
+   `token` your individual key, and optionally `timeout_seconds` (10–180, default
+   120). Do not put the key on a command line or in a commit.
+3. HTTPS certificates are always verified; never disable TLS verification. Plain HTTP
+   is only accepted for loopback/private-network servers.
+4. `& "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" health` checks that the server
+   answers. The daemon reads the config again for every dictation, so no restart is
+   needed.
+
+A config written for an earlier version (a filled-in `[server]` and no `[engine]`)
+keeps using the server.
+
+## What the installer does
 
 The installer installs for the current user only, needs no admin rights, does not
 change PATH and does not touch the server. Re-installing keeps the existing
-config/key/history and stops only the process whose executable path matches the file
-being updated.
+config/key/history/model and stops only the process whose executable path matches
+the file being updated.
 
-When it has just created the example config, the installer does not start the daemon,
-so you can fill in the key first. Sign-in startup is registered under
+Sign-in startup is registered under
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OlivWindows`, which runs Windows
 PowerShell and the daemon with hidden windows (no VBScript).
 
 | Data | Location |
 |---|---|
-| Program and launcher | `%LOCALAPPDATA%\Programs\Oliv` |
+| Program, launcher, `onnxruntime.dll` | `%LOCALAPPDATA%\Programs\Oliv` |
 | Config and key | `%APPDATA%\oliv\config.toml` |
 | History, pending recordings, API cooldown | `%LOCALAPPDATA%\oliv` |
+| Speech model | `%LOCALAPPDATA%\oliv\models` |
 | Launcher logs | `%LOCALAPPDATA%\oliv\daemon.stdout.log`, `daemon.stderr.log` |
 
 The installer restricts the config and data folders (and the config file itself) to
@@ -62,9 +158,12 @@ $env:RUSTFLAGS = '-C target-feature=+crt-static'
 cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
 powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\deploy\install-client.ps1 -BinaryPath .\desktop\target\x86_64-pc-windows-msvc\release\oliv.exe -NoStart -NoAutoStart
 
-# History / resend kept recordings
+# History / turn kept recordings into text
 & "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" history 10
 & "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" retry
+
+# A 16 kHz WAV file to text through the local engine (prints only; --json adds timings)
+& "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" transcribe .\recording.wav
 
 # Debug: run the daemon in this window (stop the running one first)
 & "$env:LOCALAPPDATA\Programs\Oliv\oliv.exe" daemon
@@ -74,13 +173,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\deploy\install-cli
 `-InstallDir` installs elsewhere. If an OLIV startup entry points at another
 installation, uninstall that one before moving.
 
+Installing from a source checkout, the installer has no `onnxruntime.dll` next to
+it: it downloads Microsoft's release ZIP (about 97 MB) from
+`github.com/microsoft/onnxruntime`, checks the ZIP and the DLL against their pinned
+SHA-256 and installs only the DLL and its licence files. `-OnnxRuntimePath` names a
+DLL you already have (it must be that same build); `-ServerOnly` skips it.
+
 ## Uninstall
 
 ```powershell
-# Keeps config/key/history/pending
+# Keeps config/key/history/pending and the downloaded model
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Oliv\uninstall-client.ps1"
 
-# Or explicitly delete all private data as well
+# Or explicitly delete all private data and the model as well
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Oliv\uninstall-client.ps1" -RemoveUserData
 ```
 
@@ -92,9 +197,24 @@ running it from a source checkout for a custom location, pass the same `-Install
 
 [`.github/workflows/desktop.yml`](../../.github/workflows/desktop.yml) runs on GitHub's
 `windows-2022` and `windows-2025` runners (and a Linux job). With isolated temporary
-config/data, synthetic silence and a loopback HTTP server (never a production API,
-real key or real recording) it runs `cargo fmt`, `cargo clippy`, `cargo test`, a
-release build, and:
+config/data, synthetic silence, two public recordings and a loopback HTTP server
+(never a production API, real key or anyone's own recording) it runs `cargo fmt`,
+`cargo clippy`, `cargo test`, a release build, and:
+
+- dictation on the runner itself: the installer, run as a user runs it, fetches
+  Microsoft's ONNX Runtime and the speech model (both cached between runs, both
+  checked against pinned SHA-256) and runs Microsoft's Visual C++ runtime
+  installer; the public recordings in
+  [`tests/fixtures`](../tests/fixtures/README.md) must come out as the expected text
+  through the library, `oliv transcribe` and `oliv retry`, from program, model and
+  recording folders with Thai names; a stand-in for the optional cleanup model
+  must be asked for the one sentence that wants it, and only for that one; the
+  installed daemon must load the model when the key command arrives and unload it
+  after the idle time. The log prints the load and decoding times and the memory
+  used on that runner;
+- ONNX Runtime's usage data: a dictation by `oliv.exe` must leave no usage store in
+  the runner's profile; the log shows what the library writes to Windows' event
+  tracing, and what it leaves when started without OLIV's switch (a comparison test);
 
 - the real executable against mock HTTP: options/bearer key/WAV contract, history,
   configured timeout, errors, cooldown, retry and concurrent retry;
@@ -115,28 +235,35 @@ runtime is linked into `oliv.exe`.
 
 A successful run uploads `oliv-windows-x64-windows-2022` and
 `oliv-windows-x64-windows-2025` (same x64 MSVC target, different runner image). Each
-holds a ZIP and its SHA-256 with `oliv.exe`, the example config, installer,
-uninstaller, this guide and `BUILD.txt` (commit, toolchain, OS). Only distribute an
-artifact from a run where every job and the final test-outcome gate passed.
+holds a ZIP and its SHA-256 with `oliv.exe`, Microsoft's `onnxruntime.dll` with its
+licence and notices, the example config, installer, uninstaller, this guide and
+`BUILD.txt` (commit, toolchain, OS, ONNX Runtime build). The speech model is never in
+the package. Only distribute an artifact from a run where every job and the final
+test-outcome gate passed.
 
-Runners are Windows Server images with an Administrator token. A compile check from
+Runners are Windows Server images with an Administrator token, Visual Studio (so
+the Visual C++ runtime is always there) and no microphone. A compile check from
 Linux (`cargo clippy --target x86_64-pc-windows-gnu`) or CI does not prove microphone,
-physical keys, overlay, paste into real apps or autostart on a user's Windows 10/11
-desktop. That needs the acceptance list below.
+physical keys, overlay, paste into real apps, autostart, a PC without the Visual C++
+runtime, or dictation speed on a user's Windows 10/11 desktop. That needs the
+acceptance list below.
 
 ## Desktop acceptance
 
 On Windows 10/11 with a normal user account; record the Windows version, audio
 device, target app/version, commit and the result of each item:
 
-- [ ] Hold and release Right Shift once: one clip, one request, Thai/English pasted correctly.
+- [ ] Local mode, new install with the plain install command: hold and release Right Shift once, Thai/English pasted correctly, nothing sent anywhere.
+- [ ] Local mode: seconds from key release to paste for a short and a long sentence (first press after start, and with the model loaded); memory of `oliv.exe` loaded and after the idle unload; processor model.
+- [ ] Local mode on a PC that never had the Visual C++ runtime installed: the installer offers Microsoft's installer, Windows asks for permission, and `oliv.exe models` then says that ONNX Runtime loads; with the permission declined it says what is missing.
+- [ ] Server mode: hold and release Right Shift once: one clip, one request, Thai/English pasted correctly.
 - [ ] Escape while recording: cancelled, no request, no paste; Left Shift still types capitals.
 - [ ] No microphone / permission off / device unplugged mid-recording: an error, and the next recording works.
 - [ ] Switching default input, USB/Bluetooth, 44.1/48 kHz devices: audio is not distorted.
 - [ ] Overlay shows recording/processing/notice, never steals focus or blocks clicks, and appears on the right monitor with mixed DPI.
 - [ ] Paste into Notepad, a browser, VS Code and a terminal, and the previous clipboard is restored.
 - [ ] Previous clipboard holding text/image/files, and switching windows while waiting for the API.
-- [ ] Network down or API error: a pending file, `retry` sends it exactly once, history is correct.
+- [ ] Network down or API error (server mode), or the model folder renamed (local mode): a pending file, `retry` handles it exactly once, history is correct.
 - [ ] Sign out/in and reboot: the daemon starts hidden once, Right Shift works once the network is up.
 - [ ] Reinstall/uninstall: key and data preserved, OLIV processes from other checkouts untouched.
 - [ ] Latency from key release to paste, idle CPU/RSS, memory while recording (measured on Windows, not borrowed from Linux).
