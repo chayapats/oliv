@@ -1,14 +1,21 @@
 name: Desktop client
 
 # Linux + Windows dictation client in desktop/. The server has its own workflow.
+# The client's on-device engine builds the shared speech and text crates too.
 on:
   push:
     paths:
       - 'desktop/**'
+      - 'rust/crates/oliv-openspeech/**'
+      - 'rust/crates/oliv-text/**'
+      - 'rust/crates/oliv-text-core/**'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'desktop/**'
+      - 'rust/crates/oliv-openspeech/**'
+      - 'rust/crates/oliv-text/**'
+      - 'rust/crates/oliv-text-core/**'
       - '.github/workflows/desktop.yml'
   workflow_dispatch:
 
@@ -24,14 +31,14 @@ env:
 
 jobs:
   windows:
-    name: Native Windows build and offline tests (${{ matrix.runner }})
+    name: Native Windows build, offline tests and on-device dictation (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
         runner: [windows-2022, windows-2025]
     # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
       RUSTFLAGS: '-C target-feature=+crt-static'
@@ -65,6 +72,212 @@ jobs:
         run: cargo test --locked native_ -- --ignored --test-threads=1
       - name: Build native release
         run: cargo build --locked --release
+      # --- Dictation on this computer -------------------------------------
+      # Microsoft's ONNX Runtime and the public speech model are fetched once
+      # and cached: both are pinned by SHA-256, so the keys never go stale.
+      - name: Restore ONNX Runtime (Microsoft's release)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\onnxruntime
+          key: onnxruntime-win-x64-1.32.0-348c3d29d699
+      - name: Restore the speech model (VISAI OpenSpeech int8, CC BY-SA 4.0)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\oliv-models
+          key: openspeech-int8-8eec9daaaf10-60b38667eb8b-windows
+      - name: Fetch ONNX Runtime and the speech model with the client's own tools
+        timeout-minutes: 20
+        run: |
+          $release = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release'
+          $exe = Join-Path $release 'oliv.exe'
+          $ort = Join-Path $env:RUNNER_TEMP 'onnxruntime'
+          if (-not (Test-Path -LiteralPath (Join-Path $ort 'onnxruntime.dll'))) {
+              # Not cached yet: the installer downloads Microsoft's release and
+              # checks it against its pinned SHA-256, as it does for a user
+              # who installs from a source checkout.
+              $sandbox = Join-Path $env:RUNNER_TEMP 'oliv runtime fetch'
+              $env:APPDATA = Join-Path $sandbox 'Roaming'
+              $env:LOCALAPPDATA = Join-Path $sandbox 'Local'
+              $install = Join-Path $sandbox 'Oliv'
+              # Windows PowerShell 5.1, the one every Windows 10/11 has.
+              powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy\install-client.ps1 -BinaryPath $exe -InstallDir $install -NoStart -NoAutoStart
+              if ($LASTEXITCODE -ne 0) { throw 'install-client.ps1 could not fetch ONNX Runtime' }
+              New-Item -ItemType Directory -Path $ort -Force | Out-Null
+              foreach ($name in @('onnxruntime.dll', 'ONNXRUNTIME-LICENSE.txt', 'ONNXRUNTIME-ThirdPartyNotices.txt')) {
+                  Copy-Item -LiteralPath (Join-Path $install $name) -Destination $ort
+              }
+              powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'uninstall-client.ps1') -RemoveUserData
+              if ($LASTEXITCODE -ne 0) { throw 'uninstall-client.ps1 failed' }
+          }
+          # Beside the built executable, where the installer and the package
+          # step look for it.
+          Copy-Item -Path (Join-Path $ort '*') -Destination $release -Force
+          $env:OLIV_MODELS_DIR = Join-Path $env:RUNNER_TEMP 'oliv-models'
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'oliv model fetch\Roaming'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'oliv model fetch\Local'
+          # Nothing to do when the cache held every file; otherwise about
+          # 545 MB from Hugging Face, each file checked against its SHA-256.
+          & $exe models download
+          if ($LASTEXITCODE -ne 0) { throw 'oliv models download failed' }
+          & $exe models verify
+          if ($LASTEXITCODE -ne 0) { throw 'oliv models verify failed' }
+          & $exe models
+          if ($LASTEXITCODE -ne 0) { throw 'the on-device engine is not ready' }
+      - name: On-device dictation of a public recording (library and CLI tests)
+        id: on_device_tests
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          OLIV_MODELS_DIR: ${{ runner.temp }}\oliv-models
+          OLIV_ONNXRUNTIME_DYLIB: ${{ runner.temp }}\onnxruntime\onnxruntime.dll
+          OLIV_TEST_MODELS_DIR: ${{ runner.temp }}\oliv-models
+          OLIV_TEST_ONNXRUNTIME: ${{ runner.temp }}\onnxruntime\onnxruntime.dll
+        run: |
+          cargo test --locked -p oliv-local --test on_device the_public_clip -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'library on-device test failed' }
+          cargo test --locked --test cli_workflow on_device_ -- --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'CLI on-device test failed' }
+      - name: Installed client dictates on this computer (Windows PowerShell 5.1)
+        id: installed_on_device
+        continue-on-error: true
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A Thai Windows user name puts Thai letters into every path the
+          # client uses: program, model, recordings. (Source stays ASCII for PS5.)
+          $thai = -join @([char]0x0E44, [char]0x0E17, [char]0x0E22)
+          $sandbox = Join-Path $env:RUNNER_TEMP 'oliv on-device test'
+          $env:APPDATA = Join-Path $sandbox ('Roaming ' + $thai)
+          $env:LOCALAPPDATA = Join-Path $sandbox ('Local ' + $thai)
+          $install = Join-Path $sandbox ("Oliv user's " + $thai)
+          $models = Join-Path $sandbox ('models ' + $thai)
+          $cachedModels = Join-Path $env:RUNNER_TEMP 'oliv-models'
+          $sourceExe = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe'
+          $fixtures = Join-Path $env:GITHUB_WORKSPACE 'desktop\tests\fixtures'
+          $utf8 = New-Object Text.UTF8Encoding($false)
+          New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
+          # A junction: the cached model, used in place under a Thai name.
+          New-Item -ItemType Junction -Path $models -Target $cachedModels | Out-Null
+          $env:OLIV_MODELS_DIR = $models
+          function Invoke-Oliv {
+              param([string[]]$Arguments, [switch]$AllowFailure, [switch]$Quiet, [int]$Seconds = 120)
+              $id = [Guid]::NewGuid().ToString('N')
+              $stdout = Join-Path $sandbox "$id.stdout.log"
+              $stderr = Join-Path $sandbox "$id.stderr.log"
+              if (-not $Quiet) { Write-Host "Run: oliv $($Arguments -join ' ')" }
+              $process = Start-Process -FilePath $exe -ArgumentList $Arguments -PassThru -WindowStyle Hidden `
+                  -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+              try {
+                  $null = $process.Handle
+                  if (-not $process.WaitForExit($Seconds * 1000)) {
+                      $process.Kill()
+                      throw "Timed out: oliv $Arguments"
+                  }
+                  $exitCode = $process.ExitCode
+              } finally {
+                  $process.Dispose()
+              }
+              $result = [PSCustomObject]@{
+                  ExitCode = $exitCode
+                  Output = [IO.File]::ReadAllText($stdout, $utf8).Trim()
+                  Error = [IO.File]::ReadAllText($stderr, $utf8).Trim()
+              }
+              if ($result.ExitCode -ne 0 -and -not $AllowFailure) {
+                  throw "oliv $Arguments failed ($($result.ExitCode)): $($result.Error) $($result.Output)"
+              }
+              return $result
+          }
+          function Get-Status { return (Invoke-Oliv @('status', '--json') -Quiet).Output | ConvertFrom-Json }
+          function Get-DaemonMemory {
+              $daemon = @(Get-Process -Name oliv -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })[0]
+              return '{0:N0} MB working set, {1:N0} MB private, {2:N0} MB peak working set' -f `
+                  ($daemon.WorkingSet64 / 1MB), ($daemon.PrivateMemorySize64 / 1MB), ($daemon.PeakWorkingSet64 / 1MB)
+          }
+          $installer = Join-Path $env:GITHUB_WORKSPACE 'desktop\deploy\install-client.ps1'
+          $exe = Join-Path $install 'oliv.exe'
+          try {
+              # A first install with no config: on this computer, nothing to edit.
+              & $installer -BinaryPath $sourceExe -InstallDir $install -NoStart -NoAutoStart
+              foreach ($name in @('oliv.exe', 'onnxruntime.dll', 'ONNXRUNTIME-LICENSE.txt', 'ONNXRUNTIME-ThirdPartyNotices.txt')) {
+                  if (-not (Test-Path -LiteralPath (Join-Path $install $name) -PathType Leaf)) { throw "Installer did not install $name" }
+              }
+              $config = Join-Path $env:APPDATA 'oliv\config.toml'
+              $example = Join-Path $env:GITHUB_WORKSPACE 'desktop\config.example.toml'
+              if ((Get-FileHash -LiteralPath $config).Hash -ne (Get-FileHash -LiteralPath $example).Hash) { throw 'A new config is not the example' }
+              $report = (Invoke-Oliv @('models', '--json')).Output | ConvertFrom-Json
+              if (-not $report.ok -or $report.engine -ne 'local' -or -not $report.onnxruntime.loads -or $report.bytes_to_fetch -ne 0) {
+                  throw "The installed on-device engine is not ready: $($report | ConvertTo-Json -Depth 4 -Compress)"
+              }
+              Write-Host "ONNX Runtime: $($report.onnxruntime.state)"
+              $null = Invoke-Oliv @('health')
+
+              # The public recording, under a Thai file name, through the whole pipeline.
+              $clip = Join-Path $sandbox ('clip ' + $thai + '.wav')
+              Copy-Item -LiteralPath (Join-Path $fixtures 'fleurs-th-15912532957086827000.wav') -Destination $clip
+              $expected = [IO.File]::ReadAllText((Join-Path $fixtures 'fleurs-th-15912532957086827000.txt'), $utf8).Trim()
+              $expectedRaw = [IO.File]::ReadAllText((Join-Path $fixtures 'fleurs-th-15912532957086827000.raw.txt'), $utf8).Trim()
+              $quoted = '"{0}"' -f $clip
+              $plain = Invoke-Oliv @('transcribe', $quoted)
+              if ($plain.Output -cne $expected) { throw "transcribe printed another text than expected (see the log of the CLI test step for both)" }
+              foreach ($run in 1..3) {
+                  $timed = (Invoke-Oliv @('transcribe', $quoted, '--json')).Output | ConvertFrom-Json
+                  if ($timed.raw -cne $expectedRaw -or $timed.final -cne $expected) { throw 'transcribe --json gave another text than expected' }
+                  Write-Host ("Run {0}: {1}s of audio, {2} threads, model load {3}s, speech {4}s, cleanup {5}s, whole command {6}s" -f `
+                      $run, $timed.audio_s, $timed.threads, $timed.t_load, $timed.t_stt, $timed.t_cleanup, $timed.t_total)
+              }
+              $processor = Get-CimInstance Win32_Processor | Select-Object -First 1
+              Write-Host "Processor: $($processor.Name), $($processor.NumberOfCores) cores, $($processor.NumberOfLogicalProcessors) logical"
+
+              # Kept recordings become text through `retry` (two, so nothing is copied to the clipboard).
+              $pending = Join-Path $env:LOCALAPPDATA 'oliv\pending'
+              New-Item -ItemType Directory -Path $pending -Force | Out-Null
+              foreach ($name in @('20261003-120000-000.wav', '20261003-120001-000.wav')) {
+                  Copy-Item -LiteralPath $clip -Destination (Join-Path $pending $name)
+              }
+              $retry = Invoke-Oliv @('retry')
+              $lines = @($retry.Output -split "`r?`n")
+              if ($lines.Count -ne 2 -or $lines[0] -cne $expected -or $lines[1] -cne $expected) { throw 'retry did not print the expected text twice' }
+              if (@(Get-ChildItem -LiteralPath $pending).Count -ne 0) { throw 'retry left recordings pending' }
+              if ((Invoke-Oliv @('last')).Output -cne $expected) { throw 'last does not print the dictated text' }
+
+              # The daemon: the model loads inside it when the key goes down
+              # (`start`; the runner has no microphone, so recording itself
+              # fails) and leaves memory again after the idle time.
+              [IO.File]::WriteAllText($config, "[local]`nunload_after_minutes = 1`n", $utf8)
+              & (Join-Path $install 'start-oliv.ps1')
+              $status = Get-Status
+              if (-not $status.ok -or $status.engine -ne 'local' -or $status.model -ne 'ready' -or $status.model_loaded) {
+                  throw "Unexpected daemon status: $($status | ConvertTo-Json -Compress)"
+              }
+              Write-Host "Daemon idle, no model loaded: $(Get-DaemonMemory)"
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              $start = Invoke-Oliv @('start') -AllowFailure
+              if ($start.ExitCode -eq 0) { $null = Invoke-Oliv @('cancel') }
+              while (-not (Get-Status).model_loaded) {
+                  if ($timer.Elapsed.TotalSeconds -gt 90) {
+                      Write-Host ([IO.File]::ReadAllText((Join-Path $env:LOCALAPPDATA 'oliv\daemon.stderr.log')))
+                      throw 'The daemon did not load the speech model'
+                  }
+                  Start-Sleep -Milliseconds 200
+              }
+              Write-Host ("Daemon loaded the model within {0:N1}s of the key press: {1}" -f $timer.Elapsed.TotalSeconds, (Get-DaemonMemory))
+              $timer.Restart()
+              while ((Get-Status).model_loaded) {
+                  if ($timer.Elapsed.TotalSeconds -gt 150) { throw 'The daemon did not unload the idle speech model' }
+                  Start-Sleep -Seconds 5
+              }
+              Write-Host ("Daemon unloaded the idle model after {0:N0}s: {1}" -f $timer.Elapsed.TotalSeconds, (Get-DaemonMemory))
+              & (Join-Path $install 'uninstall-client.ps1')
+              if (Test-Path -LiteralPath $install) { throw 'Uninstall left files behind' }
+          } finally {
+              foreach ($process in @(Get-Process -Name oliv -ErrorAction SilentlyContinue)) {
+                  if ($process.Path -eq $exe) { Stop-Process -InputObject $process -Force }
+              }
+              # Remove the junction itself, never the cached files behind it.
+              if (Test-Path -LiteralPath $models) { [IO.Directory]::Delete($models, $false) }
+          }
+          if (@(Get-ChildItem -LiteralPath $cachedModels -Recurse -File).Count -lt 8) { throw 'The cached model lost files' }
       - name: Installer and CLI smoke test (Windows PowerShell 5.1)
         shell: powershell
         timeout-minutes: 5
@@ -387,9 +600,12 @@ jobs:
         env:
           UNIT_OUTCOME: ${{ steps.unit_tests.outcome }}
           DESKTOP_OUTCOME: ${{ steps.desktop_tests.outcome }}
+          ON_DEVICE_OUTCOME: ${{ steps.on_device_tests.outcome }}
+          INSTALLED_OUTCOME: ${{ steps.installed_on_device.outcome }}
         run: |
-          if ($env:UNIT_OUTCOME -ne 'success' -or $env:DESKTOP_OUTCOME -ne 'success') {
-              throw "Native tests failed: unit=$env:UNIT_OUTCOME desktop=$env:DESKTOP_OUTCOME"
+          if ($env:UNIT_OUTCOME -ne 'success' -or $env:DESKTOP_OUTCOME -ne 'success' -or
+              $env:ON_DEVICE_OUTCOME -ne 'success' -or $env:INSTALLED_OUTCOME -ne 'success') {
+              throw "Native tests failed: unit=$env:UNIT_OUTCOME desktop=$env:DESKTOP_OUTCOME on-device=$env:ON_DEVICE_OUTCOME installed=$env:INSTALLED_OUTCOME"
           }
       - name: Package
         run: |
@@ -397,6 +613,10 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP $label
           New-Item -ItemType Directory -Path $package -Force | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/oliv.exe $package
+          # Microsoft's ONNX Runtime (MIT) with its licence and notices; the
+          # speech model is not in the package: the client downloads it.
+          $ort = Join-Path $env:RUNNER_TEMP 'onnxruntime'
+          Copy-Item (Join-Path $ort 'onnxruntime.dll'), (Join-Path $ort 'ONNXRUNTIME-LICENSE.txt'), (Join-Path $ort 'ONNXRUNTIME-ThirdPartyNotices.txt') $package
           Copy-Item config.example.toml $package
           Copy-Item deploy/install-client.ps1,deploy/uninstall-client.ps1 $package
           Copy-Item docs/WINDOWS.md $package
@@ -404,7 +624,7 @@ jobs:
           $os = Get-CimInstance Win32_OperatingSystem
           $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
           $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-          $version = "Commit: $env:GITHUB_SHA`nRunner label: ${{ matrix.runner }}`nRunner image: $env:ImageOS $env:ImageVersion`nOS: $($os.Caption) $($os.Version) build $($os.BuildNumber)`nRunner admin token: $isAdmin`nRust: $(rustc --version)`nTarget: $env:CARGO_BUILD_TARGET`nRust flags: $env:RUSTFLAGS"
+          $version = "Commit: $env:GITHUB_SHA`nRunner label: ${{ matrix.runner }}`nRunner image: $env:ImageOS $env:ImageVersion`nOS: $($os.Caption) $($os.Version) build $($os.BuildNumber)`nRunner admin token: $isAdmin`nRust: $(rustc --version)`nTarget: $env:CARGO_BUILD_TARGET`nRust flags: $env:RUSTFLAGS`nONNX Runtime: Microsoft release 1.32.0 (win-x64), onnxruntime.dll SHA-256 $((Get-FileHash (Join-Path $ort 'onnxruntime.dll') -Algorithm SHA256).Hash.ToLowerInvariant())"
           Set-Content -Path (Join-Path $package 'BUILD.txt') -Value $version
           Compress-Archive -Path "$package/*" -DestinationPath "$label.zip"
           $hash = (Get-FileHash "$label.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -420,9 +640,9 @@ jobs:
           retention-days: 14
 
   linux:
-    name: Linux client build and offline tests
+    name: Linux client build, offline tests and on-device dictation
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: desktop
@@ -444,3 +664,36 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Linux client tests
         run: cargo test --locked --all-targets
+      # --- Dictation on this computer: the same engine and tests as Windows ---
+      - name: Restore ONNX Runtime (Microsoft's release)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/onnxruntime
+          key: onnxruntime-linux-x64-1.32.0-4213d6d8c42a
+      - name: Restore the speech model (VISAI OpenSpeech int8, CC BY-SA 4.0)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/oliv-models
+          key: openspeech-int8-8eec9daaaf10-60b38667eb8b-linux
+      - name: Fetch ONNX Runtime and the speech model with the client's own tools
+        timeout-minutes: 20
+        env:
+          OLIV_MODELS_DIR: ${{ runner.temp }}/oliv-models
+          OLIV_ONNXRUNTIME_DYLIB: ${{ runner.temp }}/onnxruntime/libonnxruntime.so
+          XDG_CONFIG_HOME: ${{ runner.temp }}/oliv-fetch/config
+          XDG_STATE_HOME: ${{ runner.temp }}/oliv-fetch/state
+        run: |
+          deploy/fetch-onnxruntime.sh "$RUNNER_TEMP/onnxruntime"
+          cargo run --locked -- models download
+          cargo run --locked -- models verify
+          cargo run --locked -- models
+      - name: On-device dictation of a public recording (library and CLI tests)
+        timeout-minutes: 15
+        env:
+          OLIV_MODELS_DIR: ${{ runner.temp }}/oliv-models
+          OLIV_ONNXRUNTIME_DYLIB: ${{ runner.temp }}/onnxruntime/libonnxruntime.so
+          OLIV_TEST_MODELS_DIR: ${{ runner.temp }}/oliv-models
+          OLIV_TEST_ONNXRUNTIME: ${{ runner.temp }}/onnxruntime/libonnxruntime.so
+        run: |
+          cargo test --locked -p oliv-local --test on_device the_public_clip -- --ignored --nocapture
+          cargo test --locked --test cli_workflow on_device_ -- --ignored --nocapture --test-threads=1
