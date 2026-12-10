@@ -2,6 +2,12 @@
 //! while idle (no timers, no polling). Commands run one at a time on the main
 //! thread; finished recordings queue up for a single worker thread, so only one
 //! request is ever in flight and pastes land in the order they were spoken.
+//!
+//! With `[engine] mode = "local"` the worker also owns the speech model: it
+//! starts loading when the key goes down, so it is usually in memory by the
+//! time the key comes up, and it leaves memory again after
+//! `[local] unload_after_minutes` without a dictation (the worker's one
+//! timer, armed only while a model is loaded).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
@@ -13,7 +19,9 @@ use serde_json::{Value, json};
 
 use crate::api::{self, Action};
 use crate::capture::{RATE, Recording};
+use crate::config::Engine;
 use crate::ipc::Command;
+use crate::local::{self, Local};
 use crate::notify::{alert, notify};
 use crate::store::{self, Stamp};
 use crate::transport::{self, Listener, Stream};
@@ -53,6 +61,13 @@ enum Event {
 struct Job {
     wav: Vec<u8>,
     stamp: Stamp,
+}
+
+/// What the worker is asked to do, in order.
+enum Task {
+    /// The key went down in local mode: have the model in memory.
+    Warm,
+    Dictate(Job),
 }
 
 fn read_command(reader: &mut impl BufRead) -> std::io::Result<Option<Command>> {
@@ -137,7 +152,7 @@ const CONFIG_NOTICE: &str = "config ใช้ไม่ได้ เก็บเ�
 #[cfg(not(windows))]
 const CONFIG_NOTICE: &str = "config ใช้ไม่ได้ เก็บเสียงแล้ว ตรวจ journal";
 
-/// Keep a WAV the server did not turn into text, and say so.
+/// Keep a WAV that did not become text, and say so.
 fn keep(job: &Job, why: &str, notice: &str) {
     eprintln!("{} dictate failed: {why}", job.stamp.iso());
     match store::save_pending(&job.wav, &job.stamp) {
@@ -152,16 +167,48 @@ fn keep(job: &Job, why: &str, notice: &str) {
     }
 }
 
-fn work(job: Job) {
+/// Load the model ahead of the recording that is being spoken. A failure
+/// here is only logged: the dictation that follows reports it and keeps
+/// the audio.
+fn warm(engine: &mut Local) -> Duration {
+    let Ok(cfg) = config::load() else {
+        return Duration::ZERO;
+    };
+    if cfg.engine != Engine::Local {
+        engine.unload();
+        return Duration::ZERO;
+    }
+    if let Err(e) = engine.load(&cfg) {
+        eprintln!("speech model: {e}");
+    }
+    cfg.local.unload_after
+}
+
+/// Returns how long the model may now sit unused (zero: no limit).
+fn work(job: Job, engine: &mut Local) -> Duration {
     let audio_s = wav::seconds(&job.wav);
     let cfg = match config::load() {
         Ok(c) => c,
-        Err(e) => return keep(&job, &e, CONFIG_NOTICE),
+        Err(e) => {
+            keep(&job, &e, CONFIG_NOTICE);
+            return Duration::ZERO;
+        }
     };
-    let (res, t_total) = api::dictate_locked(&cfg, &job.wav);
+    let unload_after = cfg.local.unload_after;
+    let (res, t_total) = match cfg.engine {
+        Engine::Server => {
+            // The config moved to a server: the model's memory is not needed.
+            engine.unload();
+            api::dictate_locked(&cfg, &job.wav)
+        }
+        Engine::Local => engine.dictate_locked(&cfg, &job.wav),
+    };
     let reply = match res {
         Ok(r) => r,
-        Err(e) => return keep(&job, &e, e.notice),
+        Err(e) => {
+            keep(&job, &e, e.notice);
+            return unload_after;
+        }
     };
     let pasted = match api::action(&reply) {
         Action::Paste(text) => match paste::paste(text) {
@@ -179,8 +226,9 @@ fn work(job: Job) {
     };
     // Timings only: transcripts stay out of the journal.
     eprintln!(
-        "{} audio={audio_s:.1}s total={t_total:.2}s stt={:.2}s cleanup={:.2}s redecoded={} gate={} no_speech={} pasted={pasted}",
+        "{} engine={} audio={audio_s:.1}s total={t_total:.2}s stt={:.2}s cleanup={:.2}s redecoded={} gate={} no_speech={} pasted={pasted}",
         job.stamp.iso(),
+        cfg.engine.as_str(),
         reply.t_stt,
         reply.t_cleanup,
         reply.stt_redecoded,
@@ -198,21 +246,63 @@ fn work(job: Job) {
     if let Err(e) = store::append_history(&entry) {
         eprintln!("history: {e}");
     }
+    unload_after
 }
 
-fn spawn_worker(queued: Arc<AtomicUsize>) -> Result<mpsc::Sender<Job>, String> {
-    let (tx, rx) = mpsc::channel::<Job>();
+/// The next task, or None once the daemon is gone. While a model is loaded
+/// and may only sit unused for `unload_after`, waiting that long without a
+/// task unloads it.
+fn next_task(
+    tasks: &mpsc::Receiver<Task>,
+    engine: &mut Local,
+    unload_after: Duration,
+) -> Option<Task> {
+    if engine.loaded() && !unload_after.is_zero() {
+        match tasks.recv_timeout(unload_after) {
+            Ok(task) => return Some(task),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                engine.unload();
+                eprintln!(
+                    "speech model unloaded after {} idle minutes",
+                    unload_after.as_secs() / 60
+                );
+            }
+        }
+    }
+    tasks.recv().ok()
+}
+
+fn spawn_worker(queued: Arc<AtomicUsize>) -> Result<mpsc::Sender<Task>, String> {
+    let (tx, rx) = mpsc::channel::<Task>();
     std::thread::Builder::new()
         .name("worker".into())
         .spawn(move || {
-            for job in rx {
-                // A panic in one job must not take the queue (and later recordings) with it.
-                let stamp = job.stamp.iso();
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(job))).is_err() {
-                    eprintln!("{stamp} worker panicked on this recording");
+            let mut engine = Local::new();
+            let mut unload_after = Duration::ZERO;
+            while let Some(task) = next_task(&rx, &mut engine, unload_after) {
+                // A panic in one task must not take the queue (and later recordings) with it.
+                let (what, recording) = match &task {
+                    Task::Warm => ("loading the speech model".to_string(), false),
+                    Task::Dictate(job) => (format!("{} this recording", job.stamp.iso()), true),
+                };
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match task {
+                    Task::Warm => warm(&mut engine),
+                    Task::Dictate(job) => work(job, &mut engine),
+                }));
+                match done {
+                    Ok(after) => unload_after = after,
+                    Err(_) => {
+                        eprintln!("worker panicked on {what}");
+                        // Whatever state the model was left in goes with it.
+                        engine.unload();
+                        crate::draw::set_loading(false);
+                    }
                 }
-                overlay::job_done();
-                queued.fetch_sub(1, Ordering::SeqCst);
+                if recording {
+                    overlay::job_done();
+                    queued.fetch_sub(1, Ordering::SeqCst);
+                }
             }
         })
         .map_err(|e| format!("worker thread: {e}"))?;
@@ -221,7 +311,7 @@ fn spawn_worker(queued: Arc<AtomicUsize>) -> Result<mpsc::Sender<Job>, String> {
 
 struct Daemon {
     events: mpsc::Sender<Event>,
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::Sender<Task>,
     queued: Arc<AtomicUsize>,
     rec: Option<(u64, Recording)>,
     next_id: u64,
@@ -231,6 +321,16 @@ impl Daemon {
     fn start(&mut self) -> Value {
         if self.rec.is_some() {
             return json!({"ok": false, "error": "already recording"});
+        }
+        // On this computer: say now what is missing rather than record a
+        // sentence that cannot become text, and load the model meanwhile.
+        if config::load().is_ok_and(|cfg| cfg.engine == Engine::Local) {
+            if let Some(why) = local::not_ready() {
+                eprintln!("not recording: {}", why.error());
+                alert(&why.notice());
+                return json!({"ok": false, "error": why.error()});
+            }
+            let _ = self.jobs.send(Task::Warm);
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -276,7 +376,8 @@ impl Daemon {
                     wav: wav::encode(&samples, RATE),
                     stamp: Stamp::now(),
                 };
-                if let Err(mpsc::SendError(job)) = self.jobs.send(job) {
+                if let Err(mpsc::SendError(Task::Dictate(job))) = self.jobs.send(Task::Dictate(job))
+                {
                     self.queued.fetch_sub(1, Ordering::SeqCst);
                     overlay::job_done();
                     keep(
@@ -306,7 +407,7 @@ impl Daemon {
 
     fn status(&self) -> Value {
         let queued = self.queued.load(Ordering::SeqCst);
-        match &self.rec {
+        let mut status = match &self.rec {
             Some((_, r)) => json!({
                 "ok": true,
                 "state": "recording",
@@ -315,12 +416,20 @@ impl Daemon {
                 "queued": queued,
             }),
             None => json!({"ok": true, "state": "idle", "queued": queued}),
+        };
+        if let Ok(cfg) = config::load() {
+            status["engine"] = json!(cfg.engine.as_str());
+            if cfg.engine == Engine::Local {
+                status["model"] = json!(local::model_state());
+                status["model_loaded"] = json!(local::loaded());
+            }
         }
+        status
     }
 }
 
 pub fn run() -> Result<(), String> {
-    config::load()?;
+    let cfg = config::load()?;
     let listener = transport::bind()?;
     if let Err(e) = overlay::spawn() {
         eprintln!("overlay unavailable: {e}");
@@ -346,6 +455,15 @@ pub fn run() -> Result<(), String> {
         env!("CARGO_PKG_VERSION"),
         store::socket_path()?.display()
     );
+    if cfg.engine == Engine::Local {
+        eprintln!(
+            "engine: on this computer ({}), speech model {}",
+            local::ENGINE,
+            local::model_state()
+        );
+    } else {
+        eprintln!("engine: server");
+    }
     let mut d = Daemon {
         events,
         jobs,

@@ -4,6 +4,7 @@
 //! (Latin, digits, spaces, punctuation) use Noto Sans.
 
 use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustybuzz::{Face, UnicodeBuffer, ttf_parser};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
@@ -25,6 +26,23 @@ const THAI_FONT: &str = "/usr/share/fonts/noto/NotoSansThai-Medium.ttf";
 const LATIN_FONT: &str = "/usr/share/fonts/noto/NotoSans-Medium.ttf";
 #[cfg(unix)]
 const COLORS: &str = ".local/state/omarchy/current/theme/colors.toml";
+
+/// Set while the daemon's worker loads the on-device speech model, so the
+/// pill of a recording that waits on it says so instead of "converting".
+static LOADING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_loading(on: bool) {
+    LOADING.store(on, Ordering::Relaxed);
+}
+
+/// What the pill says while a finished recording is being worked on.
+fn processing_label() -> &'static str {
+    if LOADING.load(Ordering::Relaxed) {
+        "กำลังโหลดโมเดล…"
+    } else {
+        "กำลังแปลง…"
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -275,9 +293,10 @@ pub fn render(pm: &mut PixmapMut, scale: f32, pal: &Palette, fonts: Option<&Font
     };
 
     let cy = H as f32 / 2.0;
+    let busy = processing_label();
     let (content_w, pad) = match view {
         View::Recording { .. } => (BARS as f32 * (BAR_W + BAR_GAP) - BAR_GAP, 24.0),
-        View::Processing { .. } => (36.0 + 12.0 + measure("กำลังแปลง…"), 22.0),
+        View::Processing { .. } => (36.0 + 12.0 + measure(busy), 22.0),
         View::Notice { text, .. } => (20.0 + 10.0 + measure(text), 20.0),
     };
     // Long notices stop at the surface edge rather than being cut off mid-glyph.
@@ -325,7 +344,7 @@ pub fn render(pm: &mut PixmapMut, scale: f32, pal: &Palette, fonts: Option<&Font
                 let c = with_alpha(pal.accent, 0.4 + 0.6 * wave);
                 pm.fill_path(&dot, &paint(c), FillRule::Winding, base, None);
             }
-            label(pm, "กำลังแปลง…", x + 36.0 + 12.0, pal.text);
+            label(pm, busy, x + 36.0 + 12.0, pal.text);
         }
         View::Notice { kind, text } => {
             let color = if *kind == Kind::Error {

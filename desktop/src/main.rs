@@ -11,6 +11,7 @@ mod draw;
 #[path = "windows/hotkey.rs"]
 mod hotkey;
 mod ipc;
+mod local;
 #[cfg_attr(windows, path = "windows/notify.rs")]
 mod notify;
 #[cfg_attr(windows, path = "windows/overlay.rs")]
@@ -42,11 +43,20 @@ usage: oliv <command>
   start | stop      begin / end a recording
   cancel            drop the current recording without sending it
   status [--json]   what the daemon is doing, and how many recordings are pending
-  health            public API liveness (does not check models or key)
+  health            on this computer: the speech model and ONNX Runtime are in
+                    place; with a server: public API liveness (not models or key)
   last              print the last dictated text
-  retry             send the recordings kept in pending/ and print their text
+  retry             turn the recordings kept in pending/ into text and print it
   history [N] [--json]
                     the last N dictations (default 20)
+  models [status [--json] | download | verify]
+                    the on-device speech model: what is there, fetch it (about
+                    545 MB, continues an interrupted download), check every file
+  transcribe <file.wav> [--json]
+                    a 16 kHz WAV file to text on this computer (prints only)
+
+config.toml chooses where speech becomes text: [engine] mode = \"local\" (this
+computer, the default without a server) or \"server\".
 ";
 
 fn ctl(cmd: Command) -> Result<(), String> {
@@ -147,9 +157,9 @@ fn history(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Send each pending WAV, oldest first, one at a time. Text goes to stdout and
-/// history; nothing is pasted (the focused window is not where it was spoken).
-/// Stops at the first failure; files not yet sent stay pending.
+/// Turn each pending WAV into text, oldest first, one at a time. Text goes to
+/// stdout and history; nothing is pasted (the focused window is not where it
+/// was spoken). Stops at the first failure; files not yet done stay pending.
 fn retry() -> Result<(), String> {
     if store::pending_files()?.is_empty() {
         eprintln!("nothing pending");
@@ -160,10 +170,12 @@ fn retry() -> Result<(), String> {
     let _retry = store::lock(&store::runtime_dir()?.join("retry.lock"))?;
     let files = store::pending_files()?;
     let cfg = config::load()?;
+    // In local mode one model serves the whole queue.
+    let mut engine = local::Local::new();
     let mut texts = Vec::new();
     let mut failed = None;
     for f in &files {
-        match retry_one(&cfg, f) {
+        match retry_one(&cfg, f, &mut engine) {
             Ok(Some(text)) => texts.push(text),
             Ok(None) => {}
             Err(e) => {
@@ -172,6 +184,8 @@ fn retry() -> Result<(), String> {
             }
         }
     }
+    engine.unload();
+    oliv_local::engine::shutdown();
     if let [only] = texts.as_slice() {
         paste::copy(only.as_bytes(), "text/plain;charset=utf-8")?;
         eprintln!("(copied to the clipboard)");
@@ -179,9 +193,13 @@ fn retry() -> Result<(), String> {
     failed.map_or(Ok(()), Err)
 }
 
-/// Send one pending file; once the server has answered, the file is removed
-/// before anything else can fail, so it is never sent twice.
-fn retry_one(cfg: &config::Config, f: &std::path::Path) -> Result<Option<String>, String> {
+/// Do one pending file; once it has an answer, the file is removed before
+/// anything else can fail, so it is never sent twice.
+fn retry_one(
+    cfg: &config::Config,
+    f: &std::path::Path,
+    engine: &mut local::Local,
+) -> Result<Option<String>, String> {
     let _lock = store::request_lock()?;
     // Another retry may have consumed this snapshot entry while we waited.
     if !f.exists() {
@@ -189,7 +207,10 @@ fn retry_one(cfg: &config::Config, f: &std::path::Path) -> Result<Option<String>
     }
     let name = f.file_name().unwrap_or_default().to_string_lossy();
     let wav = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
-    let (res, t_total) = api::dictate_guarded(cfg, &wav);
+    let (res, t_total) = match cfg.engine {
+        config::Engine::Server => api::dictate_guarded(cfg, &wav),
+        config::Engine::Local => engine.dictate_timed(cfg, &wav),
+    };
     let reply = res.map_err(|e| format!("{name}: {e} (still pending)"))?;
     std::fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
     let mut entry = api::history_entry(
@@ -234,13 +255,26 @@ fn run(args: &[String]) -> Result<(), String> {
             _ => Err(USAGE.into()),
         },
         Some("health") => no_more().and_then(|_| {
-            api::health(&config::load()?).map_err(|e| e.to_string())?;
-            println!("API alive (model/pipeline readiness and key validity not checked)");
+            let cfg = config::load()?;
+            match cfg.engine {
+                config::Engine::Local => {
+                    local::health()?;
+                    println!(
+                        "on-device engine ready: speech model and ONNX Runtime are in place (nothing is sent to a server)"
+                    );
+                }
+                config::Engine::Server => {
+                    api::health(&cfg).map_err(|e| e.to_string())?;
+                    println!("API alive (model/pipeline readiness and key validity not checked)");
+                }
+            }
             Ok(())
         }),
         Some("last") => no_more().and_then(|_| last()),
         Some("retry") => no_more().and_then(|_| retry()),
         Some("history") => history(rest),
+        Some("models") => local::models(rest),
+        Some("transcribe") => local::transcribe(rest),
         Some("-h" | "--help" | "help") => {
             print!("{USAGE}");
             Ok(())

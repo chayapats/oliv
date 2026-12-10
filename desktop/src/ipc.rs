@@ -73,6 +73,12 @@ pub fn status_line(v: &Value, pending: usize) -> String {
     if pending > 0 {
         parts.push(format!("pending {pending}"));
     }
+    // Only in local mode, and only when it explains why nothing would happen.
+    match v["model"].as_str() {
+        Some("missing") => parts.push("speech model missing (oliv models download)".into()),
+        Some("downloading") => parts.push("speech model downloading".into()),
+        _ => {}
+    }
     parts.join(" · ")
 }
 
@@ -120,6 +126,20 @@ mod tests {
                 1
             ),
             "recording 1.0s · processing 2 · pending 1"
+        );
+        assert_eq!(
+            status_line(
+                &json!({"state":"idle","queued":0,"engine":"local","model":"ready"}),
+                0
+            ),
+            "idle"
+        );
+        assert_eq!(
+            status_line(
+                &json!({"state":"idle","queued":0,"engine":"local","model":"missing"}),
+                1
+            ),
+            "idle · pending 1 · speech model missing (oliv models download)"
         );
     }
 }
