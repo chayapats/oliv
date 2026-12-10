@@ -69,7 +69,8 @@ pub struct RunArgs {
     pub conditions: String,
     /// asr = pure STT; vocab = cleanup without the LLM (dictionary + vocabulary);
     /// full = cleanup with the LLM; app = full plus the app's default filler
-    /// removal and Thai formatting.
+    /// removal and Thai formatting; smart = full in Smart mode (through the
+    /// sidecar: the trained model is not in `--llm-cache` replays).
     #[arg(long, default_value = "full")]
     pub pipeline: String,
     #[arg(long, default_value = "typhoon-turbo-mlx")]
@@ -396,7 +397,12 @@ pub fn pipeline_fields(pipeline: &str) -> Result<Value> {
         "vocab" => json!({"cleanup": true, "cleanup_llm": false}),
         "full" => json!({"cleanup": true}),
         "app" => json!({"cleanup": true, "remove_fillers": true, "thai_format": true}),
-        _ => return Err(format!("Unknown pipeline {pipeline:?} (asr, vocab, full, app)").into()),
+        "smart" => json!({"cleanup": true, "smart": true}),
+        _ => {
+            return Err(
+                format!("Unknown pipeline {pipeline:?} (asr, vocab, full, app, smart)").into(),
+            );
+        }
     })
 }
 
@@ -645,7 +651,10 @@ fn run(args: RunArgs) -> Result<()> {
             .collect(),
         None => Vec::new(),
     };
-    let uses_llm = args.pipeline == "full" || args.pipeline == "app";
+    let uses_llm = matches!(args.pipeline.as_str(), "full" | "app" | "smart");
+    if args.pipeline == "smart" && args.llm_cache.is_some() {
+        return Err("--pipeline smart runs through the sidecar: leave out --llm-cache".into());
+    }
     let selected = data.select(args.limit, &args.seed);
     let replay = match &args.stt_replay {
         Some(path) => Some(replay_transcripts(path, &selected)?),
