@@ -205,7 +205,10 @@ final class InterfaceScreenshotTests: XCTestCase {
     func testMenu() throws {
         // The real menu is an NSMenu that only exists while the app runs; this
         // lays out the same items, from the same strings, the way the menu shows them.
-        let stats = LastDictationStats(chars: 38, sttSeconds: 0.9, cleanupSeconds: 0.5, engineID: "typhoon-turbo-mlx")
+        // The shipped engine, with times near its median on an M4 Pro (OpenSpeech: ~0.1 s
+        // to transcribe, ~0.5 s more when the cleanup model runs).
+        let stats = LastDictationStats(chars: 38, sttSeconds: 0.1, cleanupSeconds: 0.5,
+                                       engineID: SidecarClient.defaultEngine)
         try render(MenuPreview(stats: stats), size: CGSize(width: 320, height: 380), name: "menu")
         try render(RecentMenuPreview(), size: CGSize(width: 640, height: 200), name: "menu-recent")
     }
@@ -283,11 +286,10 @@ final class InterfaceScreenshotTests: XCTestCase {
             let syllable = max(0, sin(t * 11.0) * 0.8 + sin(t * 23.0 + 1) * 0.35)
             return Float(min(1, max(0.04, phrase * syllable)))
         }
-        let modes: [(String, DictationMode, String)] = [
-            ("dictate", .dictate, "typhoon-turbo-mlx"),
-            ("command", .command, "typhoon-turbo-mlx"), ("translate", .translate, "typhoon-turbo-mlx"),
-        ]
-        for (name, mode, engine) in modes {
+        // The default engine: the dictation pill names it.
+        let engine = SidecarClient.defaultEngine
+        let modes: [(String, DictationMode)] = [("dictate", .dictate), ("command", .command), ("translate", .translate)]
+        for (name, mode) in modes {
             model.mode = mode
             model.engineID = engine
             model.resetHistory()
@@ -307,25 +309,21 @@ final class InterfaceScreenshotTests: XCTestCase {
         }
         // Live preview: public demo clip mx08 (docs/audio/mx08.mp3) held for its
         // 4.46 s through the app's own live-preview session (`OLIV
-        // --live-preview-bench`, Typhoon on an M4 Pro) on 3 December 2026. Each
-        // line is what the pill was given, from when it was given: the words
-        // two previews in a row agreed on, then the newest guess. The final
-        // pass then pasted
+        // --live-preview-bench --trace`, OpenSpeech on an M4 Pro) on 11 December
+        // 2026. Each line is what the pill was given, from when it was given:
+        // the words two previews in a row agreed on, then the newest guess. The
+        // final pass then pasted
         // "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน calendar ด้วยนะ".
         let previews: [(at: Double, line: LivePreviewLine)] = [
-            (1.07, LivePreviewLine(settled: "", tentative: "เดี๋ยวผมโพสต์ครับครับครับ")),
-            (1.37, LivePreviewLine(settled: "เดี๋ยวผม", tentative: "เฝ้าไว้แล้ว")),
-            (1.70, LivePreviewLine(settled: "เดี๋ยวผม", tentative: " forward อิเมลล์อิเมลล์")),
-            (2.05, LivePreviewLine(settled: "เดี๋ยวผม forward", tentative: " email นัดใหม่ครับ")),
-            (2.42, LivePreviewLine(settled: "เดี๋ยวผม forward email", tentative: " นัดหมายให้ครับครับครับ")),
-            (2.72, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้", tentative: "ใส่ว่า")),
-            (3.11, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่", tentative: "วนัยคาราชี")),
-            (3.46, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่", tentative: "ไว้ในคาเลนดาร์ด้วย")),
-            (3.83, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน", tentative: " calendar ด้วยนะ")),
-            (4.19, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน calendar ด้วยนะ", tentative: "")),
+            (0.85, LivePreviewLine(settled: "", tentative: "เดี๋ยวผม")),
+            (1.46, LivePreviewLine(settled: "เดี๋ยวผม", tentative: " forward อีกที")),
+            (2.12, LivePreviewLine(settled: "เดี๋ยวผม forward", tentative: " email นัดใหม่")),
+            (2.79, LivePreviewLine(settled: "เดี๋ยวผม forward email", tentative: " นัดหมายให้ใส่ไว้ใน")),
+            (3.46, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน", tentative: "คาเลนดาร์ด้วยนะ")),
+            (4.06, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ในคาเลนดาร์ด้วยนะ", tentative: "")),
         ]
         model.mode = .dictate
-        model.engineID = "typhoon-turbo-mlx"
+        model.engineID = engine
         model.resetHistory()
         model.phase = .recording
         var n = 0
@@ -418,7 +416,7 @@ private struct MenuPreview: View {
     let stats: LastDictationStats
 
     var body: some View {
-        let execution = DictationExecution(engineID: "typhoon-turbo-mlx")
+        let execution = DictationExecution(engineID: stats.engineID ?? SidecarClient.defaultEngine)
         VStack(alignment: .leading, spacing: 0) {
             item(Text("OLIV — \(DictationStatus.idle.label)"), dimmed: true)
             item(Label("Engine: \(execution.label)", systemImage: execution.systemImage), dimmed: true)

@@ -4057,12 +4057,12 @@
         }
       }
     },
-    "VISAI OpenSpeech for Thai and English, on the CPU in less memory. No live preview." : {
+    "VISAI OpenSpeech for Thai and English, on the CPU in less memory." : {
       "localizations" : {
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "VISAI OpenSpeech สำหรับภาษาไทยและอังกฤษ ทำงานบน CPU ใช้หน่วยความจำน้อยกว่า ไม่มีข้อความระหว่างพูด"
+            "value" : "VISAI OpenSpeech สำหรับภาษาไทยและอังกฤษ ทำงานบน CPU ใช้หน่วยความจำน้อยกว่า"
           }
         }
       }

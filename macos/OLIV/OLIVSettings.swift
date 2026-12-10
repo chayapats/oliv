@@ -84,7 +84,8 @@ final class OLIVSettings: ObservableObject {
         static let mlxLarge = Engine(id: "mlx-large-v3", displayName: "English-heavy — Whisper large-v3 MLX",
                                      repo: "mlx-community/whisper-large-v3-mlx")
         /// VISAI OpenSpeech in PyThaiNLP's int8 export, decoded by the Rust
-        /// worker on the CPU (ONNX Runtime). Not MLX: no live preview.
+        /// worker on the CPU (ONNX Runtime), not MLX; it previews in process
+        /// (`LivePreview.policy`).
         static let openSpeech = Engine(id: "openspeech-int8", displayName: "Thai-first (default) — OpenSpeech int8 (CPU)",
                                        repo: RequiredModels.stt)
         static let groq = Engine(id: "groq-large-v3", displayName: "Groq large-v3 (cloud)", repo: nil)

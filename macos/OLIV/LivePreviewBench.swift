@@ -8,7 +8,7 @@
 //   OLIV --live-preview-bench --manifest m.jsonl --audio-root dir
 //        [--offset 0] [--stride 1] [--limit 0] [--engine typhoon-turbo-mlx]
 //        [--gap 1.0] [--keep-on] [--aa] [--legacy] [--score-dir DIR] [--out results.json]
-//        [--min-interval S] [--max-busy F]
+//        [--min-interval S] [--max-busy F] [--trace FILE]
 //
 // Prints aggregates only. --out gets per-clip numbers (ids, timings, whether
 // the two finals were byte-identical) — never transcripts. --keep-on stops the
@@ -21,7 +21,10 @@
 // time previews took is summed when the worker reports it (OpenSpeech: the
 // whole process, every thread). --score-dir writes the last preview
 // shown before each release next to that clip's final, as `oliv-dev score` /
-// `semantic` input (transcripts: keep it private and local).
+// `semantic` input (transcripts: keep it private and local). --trace writes
+// every line the pill was given in the measured holds, from when it was given
+// (seconds since the key went down), then each clip's final, as JSON lines
+// (transcripts too: keep it private and local).
 // Exits 1 when a clip failed or a clip's two finals differ.
 //
 // First-word latency is from the clip's speech onset (the first 20 ms frame
@@ -182,6 +185,7 @@ enum LivePreviewBench {
             return 1
         }
         let (warmUp, pacer) = pacers(policy: policy)
+        let trace = value("--trace").map { _ in PreviewTrace() }
         // Warm the GPU kernels for both paths once; not measured.
         _ = try? hold(clips[0], previews: true, engine: engine, client: client, pacer: warmUp, mode: mode)
 
@@ -200,7 +204,7 @@ enum LivePreviewBench {
                 for previews in index % 2 == 0 ? [false, true] : [true, false] {
                     Thread.sleep(forTimeInterval: gap)
                     runs[previews] = try hold(clip, previews: previews && !control, engine: engine,
-                                              client: client, pacer: pacer, mode: mode)
+                                              client: client, pacer: pacer, mode: mode, trace: trace)
                 }
                 guard let a = runs[false], let b = runs[true] else {
                     outcome.failedClips += 1
@@ -320,6 +324,14 @@ enum LivePreviewBench {
                 return 1
             }
         }
+        if let path = value("--trace"), let trace {
+            do {
+                try trace.write(to: path)
+            } catch {
+                FileHandle.standardError.write(Data("FAIL: could not write the trace\n".utf8))
+                return 1
+            }
+        }
         if let failure = outcome.failure { print("  FAIL: \(failure)") }
         return outcome.exitCode
     }
@@ -327,7 +339,7 @@ enum LivePreviewBench {
     /// Hold the key for the clip's length (previews running or not), release,
     /// and time release → final text.
     private static func hold(_ clip: Clip, previews: Bool, engine: String, client: SidecarClient,
-                             pacer: LivePreviewPacer, mode: Mode) throws -> Run {
+                             pacer: LivePreviewPacer, mode: Mode, trace: PreviewTrace? = nil) throws -> Run {
         let hold = SimulatedHold(samples: clip.samples)
         var session: LivePreviewSession?
         let shown = LastShown()
@@ -342,7 +354,11 @@ enum LivePreviewBench {
                     return result
                 },
                 cancel: { client.cancelPreviews(through: $0) },
-                show: { _, line in shown.set(line.text) }), tick: mode.tick)
+                show: { _, line in
+                    shown.set(line.text)
+                    trace?.add(["id": clip.id, "at": ProcessInfo.processInfo.systemUptime - hold.start,
+                                "settled": line.settled, "tentative": line.tentative])
+                }), tick: mode.tick)
             session?.start()
         }
         Thread.sleep(forTimeInterval: max(0, hold.start + clip.seconds - ProcessInfo.processInfo.systemUptime))
@@ -352,6 +368,9 @@ enum LivePreviewBench {
         let result = try client.dictate(samples: clip.samples, engine: engine, cleanup: true,
                                         removeFillers: true, thaiFormat: true)
         let latency = ProcessInfo.processInfo.systemUptime - released
+        if session != nil {
+            trace?.add(["id": clip.id, "released": released - hold.start, "latency": latency, "final": result.textToPaste])
+        }
         // Let a cancelled preview's bookkeeping land before reading the stats.
         if let session { waitForQuiet(session) }
         return Run(latency: latency, sttSeconds: result.tSTT, final: result.textToPaste,
@@ -370,6 +389,20 @@ enum LivePreviewBench {
         private var value: String?
         func set(_ text: String) { lock.lock(); value = text; lock.unlock() }
         var text: String? { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    /// `--trace`: the lines the pill was given and the finals, in order.
+    private final class PreviewTrace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var rows: [[String: Any]] = []
+        func add(_ row: [String: Any]) { lock.lock(); rows.append(row); lock.unlock() }
+        func write(to path: String) throws {
+            lock.lock(); defer { lock.unlock() }
+            let lines = try rows.map {
+                String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]), as: UTF8.self)
+            }
+            try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
     }
 
     private static func waitForQuiet(_ session: LivePreviewSession) {
