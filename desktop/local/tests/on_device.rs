@@ -122,7 +122,7 @@ fn the_public_clip_becomes_the_expected_text() {
         ..settings.clone()
     };
     let spoken = dictate(&mut engine, &samples, &words, None).unwrap();
-    assert_eq!(spoken.final_text, RAW.trim_end());
+    assert_text(&spoken.final_text, RAW.trim_end());
     // Silence never reaches the model.
     let silent = dictate(&mut engine, &vec![0.0; 16_000], &settings, None).unwrap();
     assert!(silent.no_speech && silent.final_text.is_empty());
@@ -156,10 +156,10 @@ fn the_public_clip_becomes_the_expected_text() {
     drop(engine);
     engine::shutdown();
 
-    assert_eq!(first.raw, RAW.trim_end());
-    assert_eq!(first.final_text, EXPECTED.trim_end());
-    assert_eq!(rules.raw, NAME_RAW.trim_end());
-    assert_eq!(rules.final_text, NAME_EXPECTED.trim_end());
+    assert_text(&first.raw, RAW.trim_end());
+    assert_text(&first.final_text, EXPECTED.trim_end());
+    assert_text(&rules.raw, NAME_RAW.trim_end());
+    assert_text(&rules.final_text, NAME_EXPECTED.trim_end());
     // Without a model the gate's wish is on record and the rules' text stands.
     assert_eq!(rules.guardrail_flag, "rules");
     assert!(!rules.llm_ran && rules.cleanup_error.is_none());
@@ -167,14 +167,48 @@ fn the_public_clip_becomes_the_expected_text() {
     // With one, its answer is what gets typed.
     assert!(helped.llm_ran && helped.cleanup_error.is_none());
     assert_eq!(helped.guardrail_flag, "ok");
-    assert_eq!(
-        helped.final_text,
-        "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาลทว่าหลังจากนั้นไม่นานก็เสียชีวิต"
+    assert_text(
+        &helped.final_text,
+        "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาลทว่าหลังจากนั้นไม่นานก็เสียชีวิต",
     );
     for d in measured.unwrap_or_default() {
         assert!(d.llm_ran && d.cleanup_error.is_none(), "{d:?}");
         assert!(d.final_text.contains("Gibson"), "{}", d.final_text);
     }
+}
+
+/// Assert that the speech model gave a fixture's text. Its int8 arithmetic
+/// takes a different path on each kind of processor. On an x64 processor
+/// without AVX2 (old or low-end PCs; measured under emulation) the first
+/// fixture comes out as "Dunlap Broadsite" for "Dunlap Broad Site": the same
+/// letters, and the same accuracy as with AVX2 over the public FLEURS test
+/// clips. There the text is compared without spaces and letter case, so a
+/// change of spacing or capitals alone goes unnoticed on such a processor.
+/// Everywhere else, every CI runner included, the text must be exact.
+#[track_caller]
+fn assert_text(got: &str, expected: &str) {
+    if exact_text() {
+        assert_eq!(got, expected);
+    } else {
+        let letters = |t: &str| {
+            t.chars()
+                .filter(|c| !c.is_whitespace())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        };
+        assert_eq!(
+            letters(got),
+            letters(expected),
+            "{got:?} is not {expected:?}"
+        );
+    }
+}
+
+fn exact_text() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    return true;
 }
 
 /// For comparison only: Microsoft's library started as the client must never

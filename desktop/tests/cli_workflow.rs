@@ -993,6 +993,40 @@ fn expected(name: &str) -> String {
         .to_string()
 }
 
+/// Assert that the speech model gave a fixture's text. Its int8 arithmetic
+/// takes a different path on each kind of processor. On an x64 processor
+/// without AVX2 (old or low-end PCs; measured under emulation) the first
+/// fixture comes out as "Dunlap Broadsite" for "Dunlap Broad Site": the same
+/// letters, and the same accuracy as with AVX2 over the public FLEURS test
+/// clips. There the text is compared without spaces and letter case, so a
+/// change of spacing or capitals alone goes unnoticed on such a processor.
+/// Everywhere else, every CI runner included, the text must be exact.
+#[track_caller]
+fn assert_text(got: &str, expected: &str) {
+    if exact_text() {
+        assert_eq!(got, expected);
+    } else {
+        let letters = |t: &str| {
+            t.chars()
+                .filter(|c| !c.is_whitespace())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        };
+        assert_eq!(
+            letters(got),
+            letters(expected),
+            "{got:?} is not {expected:?}"
+        );
+    }
+}
+
+fn exact_text() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    return true;
+}
+
 #[test]
 #[ignore = "needs the downloaded speech model and ONNX Runtime"]
 fn on_device_transcribe_gives_the_expected_text() {
@@ -1002,9 +1036,9 @@ fn on_device_transcribe_gives_the_expected_text() {
     assert_success(&on_device(&sandbox, &["health"]));
     let plain = on_device(&sandbox, &["transcribe", clip.to_str().unwrap()]);
     assert_success(&plain);
-    assert_eq!(
+    assert_text(
         text(&plain.stdout).trim_end(),
-        expected("fleurs-th-15912532957086827000.txt")
+        &expected("fleurs-th-15912532957086827000.txt"),
     );
     let json_out = on_device(&sandbox, &["transcribe", clip.to_str().unwrap(), "--json"]);
     assert_success(&json_out);
@@ -1013,13 +1047,13 @@ fn on_device_transcribe_gives_the_expected_text() {
     assert_eq!(report["ok"], true);
     assert_eq!(report["engine"], "openspeech-int8");
     assert_eq!(report["audio_s"], 7.68);
-    assert_eq!(
-        report["raw"],
-        expected("fleurs-th-15912532957086827000.raw.txt")
+    assert_text(
+        report["raw"].as_str().unwrap(),
+        &expected("fleurs-th-15912532957086827000.raw.txt"),
     );
-    assert_eq!(
-        report["final"],
-        expected("fleurs-th-15912532957086827000.txt")
+    assert_text(
+        report["final"].as_str().unwrap(),
+        &expected("fleurs-th-15912532957086827000.txt"),
     );
     assert_eq!(report["no_speech"], false);
     assert_eq!(report["llm_ran"], false);
@@ -1032,9 +1066,9 @@ fn on_device_transcribe_gives_the_expected_text() {
     sandbox.config("[dictate]\nthai_format = false\n");
     let words = on_device(&sandbox, &["transcribe", clip.to_str().unwrap()]);
     assert_success(&words);
-    assert_eq!(
+    assert_text(
         text(&words.stdout).trim_end(),
-        expected("fleurs-th-15912532957086827000.raw.txt")
+        &expected("fleurs-th-15912532957086827000.raw.txt"),
     );
     // Silence is recognised before the model is asked.
     let quiet = sandbox.0.join("quiet.wav");
@@ -1083,11 +1117,11 @@ fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
 
     // No cleanup model: the rules' text, and the gate's wish on record.
     let report = transcribe(&sandbox);
-    assert_eq!(
-        report["raw"],
-        expected("fleurs-th-3850102446793561623.raw.txt")
+    assert_text(
+        report["raw"].as_str().unwrap(),
+        &expected("fleurs-th-3850102446793561623.raw.txt"),
     );
-    assert_eq!(report["final"], rules_text);
+    assert_text(report["final"].as_str().unwrap(), &rules_text);
     assert_eq!(report["gate_reason"], "suspect-tokens");
     assert_eq!(report["guardrail_flag"], "rules");
     assert_eq!(report["llm_ran"], false);
@@ -1146,9 +1180,9 @@ fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
     sandbox.config(&format!("[local]\ncleanup_url = \"{}\"\n", quiet.url));
     let out = on_device(&sandbox, &["transcribe", fixture(CLIP).to_str().unwrap()]);
     assert_success(&out);
-    assert_eq!(
+    assert_text(
         text(&out.stdout).trim_end(),
-        expected("fleurs-th-15912532957086827000.txt")
+        &expected("fleurs-th-15912532957086827000.txt"),
     );
     assert!(quiet.requests.lock().unwrap().is_empty());
 }
@@ -1166,7 +1200,11 @@ fn on_device_retry_turns_kept_recordings_into_text() {
     let out = on_device(&sandbox, &["retry"]);
     assert_success(&out);
     let line = expected("fleurs-th-15912532957086827000.txt");
-    assert_eq!(text(&out.stdout), format!("{line}\n{line}\n"));
+    let lines = text(&out.stdout);
+    assert_eq!(lines.lines().count(), 2, "{lines}");
+    for got in lines.lines() {
+        assert_text(got, &line);
+    }
     assert!(text(&out.stderr).contains("ไม่ได้ยินเสียงพูด"));
     assert_eq!(
         fs::read_dir(sandbox.0.join("state/oliv/pending"))
@@ -1177,12 +1215,12 @@ fn on_device_retry_turns_kept_recordings_into_text() {
     let history = sandbox.history();
     assert_eq!(history.len(), 3);
     assert_eq!(history[0]["source"], "retry");
-    assert_eq!(history[0]["final"], line);
+    assert_text(history[0]["final"].as_str().unwrap(), &line);
     assert_eq!(history[0]["audio_s"], 7.68);
     assert_eq!(history[0]["pasted"], false);
     assert_eq!(history[0]["llm_ran"], false);
     assert_eq!(history[1]["no_speech"], true);
-    assert_eq!(history[2]["final"], line);
+    assert_text(history[2]["final"].as_str().unwrap(), &line);
     let last = sandbox.run(&["last"]);
-    assert_eq!(text(&last.stdout).trim_end(), line);
+    assert_text(text(&last.stdout).trim_end(), &line);
 }
