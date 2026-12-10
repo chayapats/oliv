@@ -20,6 +20,27 @@ fn commands_match_mac_reference() {
     });
 }
 #[test]
+fn a_punctuating_recogniser_leaves_no_marks_at_a_line_break() {
+    // the marks it writes at the pause around the command go with it
+    assert_eq!(
+        commands::apply("Agenda New Line. Budget first."),
+        ("Agenda\nBudget first.".into(), 1)
+    );
+    assert_eq!(
+        commands::apply("Call the bank, new line, pay the rent."),
+        ("Call the bank\npay the rent.".into(), 1)
+    );
+    // a stop the writer ended a sentence with stays
+    assert_eq!(
+        commands::apply("That is all. New paragraph. Thanks!"),
+        ("That is all.\n\nThanks!".into(), 1)
+    );
+    assert_eq!(
+        commands::apply("ซื้อนม ขึ้นบรรทัดใหม่ ซื้อไข่"),
+        ("ซื้อนม\nซื้อไข่".into(), 1)
+    );
+}
+#[test]
 fn silence_uses_frame_counts_and_ignores_tail() {
     assert!(audio::is_silent(&vec![0.; 16000]));
     assert!(audio::is_silent(&vec![0.02; 2399]));

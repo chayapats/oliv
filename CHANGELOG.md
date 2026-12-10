@@ -6,6 +6,13 @@ the matching `## [X.Y.Z]` section (falling back to `## [Unreleased]`) into the
 Sparkle appcast's release notes, so keep entries short and end-user readable.
 
 ## [Unreleased]
+- **OpenSpeech is the default speech engine.** VISAI OpenSpeech, a Thai–English
+  speech model, runs on your Mac's CPU, downloads about 0.55 GB instead of
+  1.5 GB, and has your text ready a median 0.14 s after recording ends on an
+  M4 Pro, against 1.0 s with Typhoon Whisper Turbo. On our own recordings
+  Typhoon is still more accurate once cleanup has run (97% against 91% meaning
+  match), so it stays one click away in Settings › Dictation engine. If Groq
+  fails, OLIV now retries on OpenSpeech.
 - **Report a wrong result.** On the Mac, choose **Recent… ▸ Report a Wrong
   Result**; on iPhone, use the button under a result or in History. You see
   and edit the report first, then it opens as a prefilled GitHub issue in your
@@ -51,7 +58,7 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
   unrelated names changed about 1 in 2,000 dictations for the worse. Works with
   on-device text processing, not yet with the OLIV API engine.
 - **See your words while you speak.** While you hold the key, the recording
-  indicator shows what OLIV has heard so far, updated a few times a second, so
+  indicator shows what OLIV has heard so far, updated every second or less, so
   you know early if it misheard. Words that have stopped changing are solid and
   the newest ones dimmer, and English terms, your Dictionary words and numbers
   already look the way they'll be typed. It's a quick on-device preview: the

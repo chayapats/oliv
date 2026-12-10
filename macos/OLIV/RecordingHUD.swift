@@ -442,8 +442,11 @@ private struct LivePreviewPillContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
+                // The label first: "On-device · OpenSpeech" needs more than
+                // the 140 pt waveform left it; the waveform gives way instead.
                 HUDHeaderLabel(model: model)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer(minLength: 8)
                 Group {
                     if model.reduceMotion {
@@ -452,7 +455,7 @@ private struct LivePreviewPillContent: View {
                         WaveformBarsView(history: model.history)
                     }
                 }
-                .frame(width: 140, height: 16)
+                .frame(minWidth: 96, maxWidth: 140, minHeight: 16, maxHeight: 16)
             }
             // Settled words solid; the newest, still-moving ones dimmer.
             (Text(model.preview.settled).foregroundStyle(.primary)

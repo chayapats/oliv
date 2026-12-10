@@ -147,12 +147,36 @@ pub fn preview(samples: &[f32], stop: &dyn Fn() -> bool) -> Result<Preview, Stri
     let Some(engine) = loaded.as_mut() else {
         return Ok(Preview::NotLoaded);
     };
-    Ok(
-        match engine.transcribe_until(samples, &Default::default(), stop)? {
-            Some(transcript) => Preview::Text(transcript.text.trim().to_string()),
-            None => Preview::Stopped,
-        },
-    )
+    Ok(match hear(engine, samples, None, true, stop)? {
+        Some(text) => Preview::Text(text),
+        None => Preview::Stopped,
+    })
+}
+
+/// One recording to text, as the app types it: the decoder's plain words
+/// with the punctuated decode's pauses, or the punctuated decode for English
+/// alone (`oliv_openspeech::Transcript::dictation`). A live preview decodes
+/// once, for the plain words.
+///
+/// Evaluation: `OLIV_OPENSPEECH_PLAIN=0` types the decode with punctuation
+/// and capitals, as before, preview included.
+fn hear(
+    engine: &mut oliv_openspeech::Engine,
+    samples: &[f32],
+    language: Option<&str>,
+    preview: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<String>, String> {
+    let plain = std::env::var("OLIV_OPENSPEECH_PLAIN").as_deref() != Ok("0");
+    let options = oliv_openspeech::Options {
+        language: language.map(str::to_string),
+        pnc: !(plain && preview),
+        plain: plain && !preview,
+        ..Default::default()
+    };
+    Ok(engine
+        .transcribe_until(samples, &options, stop)?
+        .map(|heard| heard.dictation()))
 }
 
 /// Load the model now (the app's warm-up), so the first dictation does not.
@@ -162,16 +186,9 @@ pub fn load() -> Result<(), String> {
 
 /// Mono 16 kHz samples to text. `language` None lets the model choose.
 pub fn transcribe(samples: &[f32], language: Option<&str>) -> Result<String, String> {
-    let options = oliv_openspeech::Options {
-        language: language.map(str::to_string),
-        ..Default::default()
-    };
     with_engine(|engine| {
-        Ok(engine
-            .transcribe(samples, &options)?
-            .text
-            .trim()
-            .to_string())
+        hear(engine, samples, language, false, &|| false)?
+            .ok_or_else(|| "OpenSpeech: stopped".to_string())
     })
 }
 

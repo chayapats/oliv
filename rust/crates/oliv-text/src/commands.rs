@@ -94,7 +94,7 @@ pub fn split(text: &str) -> (Vec<String>, Vec<String>) {
         }
     }
     spans.sort();
-    let (mut segments, mut separators) = (Vec::new(), Vec::new());
+    let (mut segments, mut separators): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let mut last = 0;
     for (start, end, repl) in spans {
         if start < last {
@@ -105,7 +105,42 @@ pub fn split(text: &str) -> (Vec<String>, Vec<String>) {
         last = end;
     }
     segments.push(chars[last..].iter().collect());
+    let commands = separators.len();
+    for (i, segment) in segments.iter_mut().enumerate() {
+        if i > 0 {
+            *segment = without_pause_marks(segment, true);
+        }
+        if i < commands {
+            *segment = without_pause_marks(segment, false);
+        }
+    }
     (segments, separators)
+}
+
+/// A segment without the marks a recogniser that punctuates writes at the
+/// pause around a spoken command (`Title New Line. Body`, `milk, new line,
+/// eggs`): a line does not start with one, and a comma or colon before the
+/// break is the pause. A stop or question mark before it is kept.
+fn without_pause_marks(segment: &str, after_command: bool) -> String {
+    let marks: &[char] = if after_command {
+        &[',', '.', ';', ':', '!', '?']
+    } else {
+        &[',', ';', ':']
+    };
+    let edge = if after_command {
+        segment.trim_start().chars().next()
+    } else {
+        segment.trim_end().chars().last()
+    };
+    if !edge.is_some_and(|c| marks.contains(&c)) {
+        return segment.to_string();
+    }
+    let mark_or_space = |c: char| marks.contains(&c) || c.is_whitespace();
+    if after_command {
+        segment.trim_start_matches(mark_or_space).to_string()
+    } else {
+        segment.trim_end_matches(mark_or_space).to_string()
+    }
 }
 
 pub fn join(segments: &[String], separators: &[String]) -> String {
