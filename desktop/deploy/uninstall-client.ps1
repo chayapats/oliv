@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Remove the current user's OLIV client. Config, history, and recordings are kept.
+Remove the current user's OLIV client. Config, history, recordings, and the
+downloaded speech model are kept unless -RemoveUserData is given.
 .EXAMPLE
 .\uninstall-client.ps1
 .EXAMPLE
@@ -41,7 +42,9 @@ foreach ($running in @(Get-Process -Name 'oliv' -ErrorAction SilentlyContinue)) 
         $running.WaitForExit()
     }
 }
-foreach ($name in @('oliv.exe', 'start-oliv.ps1', 'uninstall-client.ps1', 'config.example.toml')) {
+$installed = @('oliv.exe', 'start-oliv.ps1', 'uninstall-client.ps1', 'config.example.toml',
+    'onnxruntime.dll', 'ONNXRUNTIME-LICENSE.txt', 'ONNXRUNTIME-ThirdPartyNotices.txt')
+foreach ($name in $installed) {
     $file = Join-Path $InstallDir $name
     if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
 }
@@ -53,7 +56,11 @@ if ($RemoveUserData) {
     foreach ($dir in @((Join-Path $env:APPDATA 'oliv'), (Join-Path $env:LOCALAPPDATA 'oliv'))) {
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     }
-    Write-Host 'OLIV removed, including config, token, history, and pending recordings.'
+    Write-Host 'OLIV removed, including config, token, history, pending recordings, and the speech model.'
 } else {
     Write-Host 'OLIV removed. Config, token, history, and pending recordings were preserved.'
+    $models = Join-Path $env:LOCALAPPDATA 'oliv\models'
+    if (Test-Path -LiteralPath $models -PathType Container) {
+        Write-Host "The downloaded speech model was kept too: $models (delete that folder, or use -RemoveUserData, to free the space)."
+    }
 }
