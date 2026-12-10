@@ -301,26 +301,35 @@ jobs:
           $env:OLIV_MODELS_DIR = $models
           function Invoke-Oliv {
               param([string[]]$Arguments, [switch]$AllowFailure, [switch]$Quiet, [int]$Seconds = 120)
-              $id = [Guid]::NewGuid().ToString('N')
-              $stdout = Join-Path $sandbox "$id.stdout.log"
-              $stderr = Join-Path $sandbox "$id.stderr.log"
               if (-not $Quiet) { Write-Host "Run: oliv $($Arguments -join ' ')" }
-              $process = Start-Process -FilePath $exe -ArgumentList $Arguments -PassThru -WindowStyle Hidden `
-                  -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+              # Process.Start holds the process handle from the start, so the exit
+              # code is there however quickly oliv ends; Start-Process -PassThru
+              # in Windows PowerShell 5.1 can lose it (status ran fine, no code).
+              $start = New-Object Diagnostics.ProcessStartInfo
+              $start.FileName = $exe
+              $start.Arguments = $Arguments -join ' '
+              $start.UseShellExecute = $false
+              $start.CreateNoWindow = $true
+              $start.RedirectStandardOutput = $true
+              $start.RedirectStandardError = $true
+              $start.StandardOutputEncoding = $utf8
+              $start.StandardErrorEncoding = $utf8
+              $process = [Diagnostics.Process]::Start($start)
               try {
-                  $null = $process.Handle
+                  $stdout = $process.StandardOutput.ReadToEndAsync()
+                  $stderr = $process.StandardError.ReadToEndAsync()
                   if (-not $process.WaitForExit($Seconds * 1000)) {
                       $process.Kill()
                       throw "Timed out: oliv $Arguments"
                   }
-                  $exitCode = $process.ExitCode
+                  if (-not ($stdout.Wait(10000) -and $stderr.Wait(10000))) { throw "Output not closed: oliv $Arguments" }
+                  $result = [PSCustomObject]@{
+                      ExitCode = $process.ExitCode
+                      Output = $stdout.Result.Trim()
+                      Error = $stderr.Result.Trim()
+                  }
               } finally {
                   $process.Dispose()
-              }
-              $result = [PSCustomObject]@{
-                  ExitCode = $exitCode
-                  Output = [IO.File]::ReadAllText($stdout, $utf8).Trim()
-                  Error = [IO.File]::ReadAllText($stderr, $utf8).Trim()
               }
               if ($result.ExitCode -ne 0 -and -not $AllowFailure) {
                   throw "oliv $Arguments failed ($($result.ExitCode)): $($result.Error) $($result.Output)"
@@ -855,8 +864,13 @@ jobs:
         run: |
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           unset ORT_DISABLE_TELEMETRY
-          stores() { find "$1" -type d \( -name .onnxruntime -o -name DeveloperTools \) 2>/dev/null; }
-          as_home() { home="$1"; shift; mkdir -p "$home"; HOME="$home" XDG_CACHE_HOME= XDG_DATA_HOME= XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" "$@"; }
+          stores() { find "$1" -type d \( -name .onnxruntime -o -name DeveloperTools \) 2>/dev/null | sort; }
+          # The library's store goes under $XDG_CACHE_HOME, else $HOME/.cache.
+          as_home() {
+            home="$1"; shift; mkdir -p "$home"
+            env -u XDG_CACHE_HOME -u XDG_DATA_HOME HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" "$@"
+          }
+          before=$(stores "$HOME"; stores /tmp)
           cargo build --locked
           cargo test --locked -p oliv-local --test on_device --no-run
           as_home "$RUNNER_TEMP/home-client" target/debug/oliv transcribe tests/fixtures/fleurs-th-15912532957086827000.wav
@@ -865,6 +879,8 @@ jobs:
           echo "Without the switch:"; find "$RUNNER_TEMP/home-without-switch" -type f -printf '  %P %s bytes\n'
           [ -n "$(stores "$RUNNER_TEMP/home-without-switch")" ] || echo "::notice::ONNX Runtime kept no usage store without the switch"
           echo "The client:"; find "$RUNNER_TEMP/home-client" -type f -printf '  %P %s bytes\n'
+          after=$(stores "$HOME"; stores /tmp)
+          [ "$before" = "$after" ] || { echo "New usage folders in the runner's home or /tmp:"; diff <(echo "$before") <(echo "$after") || true; }
           if [ -n "$(stores "$RUNNER_TEMP/home-client")" ]; then
             echo "::error::a dictation by the client left an ONNX Runtime usage folder"; exit 1
           fi
