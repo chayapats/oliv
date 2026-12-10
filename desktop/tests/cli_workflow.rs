@@ -959,6 +959,9 @@ fn on_device_transcribe_gives_the_expected_text() {
     assert_eq!(report["llm_ran"], false);
     assert!(report["cleanup_error"].is_null());
     assert!(report["threads"].as_u64().unwrap() >= 1);
+    // The loaded model alone is several hundred megabytes.
+    let peak = report["peak_memory_mb"].as_u64().unwrap();
+    assert!((200..8000).contains(&peak), "{peak} MB");
     // Options come from config.toml: with number formatting off the words stay.
     sandbox.config("[dictate]\nthai_format = false\n");
     let words = on_device(&sandbox, &["transcribe", clip.to_str().unwrap()]);

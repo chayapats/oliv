@@ -528,6 +528,8 @@ pub fn transcribe(args: &[String]) -> Result<(), String> {
                 "t_stt": r3(d.t_stt),
                 "t_cleanup": r3(d.t_cleanup),
                 "t_total": r3(start.elapsed().as_secs_f64()),
+                // The most memory this command held at once, model included.
+                "peak_memory_mb": oliv_local::memory::peak_bytes().map(|b| b.div_ceil(1 << 20)),
             })
         );
     } else if d.no_speech || d.final_text.trim().is_empty() {

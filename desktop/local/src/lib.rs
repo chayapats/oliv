@@ -10,9 +10,11 @@
 //! - [`engine`]: the loaded model
 //! - [`dictate`]: audio to finished text
 //! - [`wav`]: reading a WAV file for `oliv transcribe`
+//! - [`threads`], [`memory`]: how many threads a run gets, how much memory it took
 
 pub mod dictate;
 pub mod engine;
+pub mod memory;
 pub mod models;
 pub mod runtime;
 pub mod threads;

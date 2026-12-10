@@ -220,14 +220,19 @@ jobs:
               $quoted = '"{0}"' -f $clip
               $plain = Invoke-Oliv @('transcribe', $quoted)
               if ($plain.Output -cne $expected) { throw "transcribe printed another text than expected (see the log of the CLI test step for both)" }
+              $processors = @(Get-CimInstance Win32_Processor)
+              $cores = ($processors | Measure-Object -Property NumberOfCores -Sum).Sum
+              $logical = ($processors | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
+              Write-Host "Processor: $($processors[0].Name.Trim()), $cores cores, $logical logical"
               foreach ($run in 1..3) {
                   $timed = (Invoke-Oliv @('transcribe', $quoted, '--json')).Output | ConvertFrom-Json
                   if ($timed.raw -cne $expectedRaw -or $timed.final -cne $expected) { throw 'transcribe --json gave another text than expected' }
-                  Write-Host ("Run {0}: {1}s of audio, {2} threads, model load {3}s, speech {4}s, cleanup {5}s, whole command {6}s" -f `
-                      $run, $timed.audio_s, $timed.threads, $timed.t_load, $timed.t_stt, $timed.t_cleanup, $timed.t_total)
+                  Write-Host ("Run {0}: {1}s of audio, {2} threads, model load {3}s, speech {4}s, cleanup {5}s, whole command {6}s, peak memory {7} MB" -f `
+                      $run, $timed.audio_s, $timed.threads, $timed.t_load, $timed.t_stt, $timed.t_cleanup, $timed.t_total, $timed.peak_memory_mb)
+                  # One thread for each real core, up to eight (the runner's cores are all of one kind).
+                  if ($timed.threads -ne [Math]::Min(8, $cores)) { throw "The speech model got $($timed.threads) threads on $cores cores" }
+                  if ($timed.peak_memory_mb -lt 200) { throw "Implausible peak memory: $($timed.peak_memory_mb) MB" }
               }
-              $processor = Get-CimInstance Win32_Processor | Select-Object -First 1
-              Write-Host "Processor: $($processor.Name), $($processor.NumberOfCores) cores, $($processor.NumberOfLogicalProcessors) logical"
 
               # Kept recordings become text through `retry` (two, so nothing is copied to the clipboard).
               $pending = Join-Path $env:LOCALAPPDATA 'oliv\pending'
