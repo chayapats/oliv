@@ -5,11 +5,14 @@ Install an already-built OLIV Windows client for the current user.
 .DESCRIPTION
 Installs oliv.exe and, for dictation on this computer, Microsoft's ONNX Runtime
 beside it (checked against a pinned SHA-256; downloaded from Microsoft's GitHub
-release when the file is not next to this script). The speech model is a
-separate download of about 545 MB: pass -DownloadModel, or run
-"oliv.exe models download" afterwards.
+release when the file is not next to this script). It then downloads the speech
+model (about 545 MB, once; -SkipModel leaves that to "oliv.exe models download")
+and starts OLIV. If ONNX Runtime cannot load because this PC has no Microsoft
+Visual C++ runtime, Microsoft's installer for it is downloaded from Microsoft,
+its signature is checked, and Windows asks for permission to run it
+(-NoVCRuntime only reports it).
 .EXAMPLE
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-client.ps1 -DownloadModel
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-client.ps1
 .EXAMPLE
 .\desktop\deploy\install-client.ps1 -BinaryPath .\desktop\target\x86_64-pc-windows-msvc\release\oliv.exe -NoStart
 .EXAMPLE
@@ -23,8 +26,14 @@ param(
     # onnxruntime.dll of the pinned Microsoft build (default: next to this
     # script or the executable, else downloaded).
     [string]$OnnxRuntimePath,
-    # Fetch the speech model now (about 545 MB; continues an earlier attempt).
+    # Leave the speech model (about 545 MB) to "oliv.exe models download".
+    [switch]$SkipModel,
+    # The default now; kept so that older instructions still work.
     [switch]$DownloadModel,
+    # Install Microsoft's Visual C++ runtime even if this PC seems to have it.
+    [switch]$InstallVCRuntime,
+    # Never install it; only say when ONNX Runtime needs it.
+    [switch]$NoVCRuntime,
     # Skip ONNX Runtime: dictation through a server only.
     [switch]$ServerOnly,
     [switch]$NoStart,
@@ -311,33 +320,108 @@ function Invoke-Oliv([string[]]$Arguments) {
     try { return $process.ExitCode } finally { $process.Dispose() }
 }
 
-# What the installed client says about dictation on this computer. A config
-# that names a server (an existing installation) is left to work as before.
-$report = $null
-# Windows PowerShell 5.1 turns a program's error output into a terminating
-# error when it is redirected under 'Stop'; the exit code is not needed here.
-$ErrorActionPreference = 'Continue'
-try { $report = (& $destinationExe models --json 2>$null) | ConvertFrom-Json } catch { $report = $null }
-finally { $ErrorActionPreference = 'Stop' }
+# What the installed client says about dictation on this computer.
+function Get-OlivReport {
+    $report = $null
+    # Windows PowerShell 5.1 turns a program's error output into a terminating
+    # error when it is redirected under 'Stop'; the exit code is not needed here.
+    $ErrorActionPreference = 'Continue'
+    try { $report = (& $destinationExe models --json 2>$null) | ConvertFrom-Json } catch { $report = $null }
+    return $report
+}
+
+# The Microsoft Visual C++ runtime files that Microsoft's onnxruntime.dll
+# imports, as this PC's 64-bit system folder has them or not.
+function Test-VCRuntime([string]$Architecture) {
+    $system = [Environment]::SystemDirectory
+    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+        $system = Join-Path $env:SystemRoot 'Sysnative'
+    }
+    $names = @('vcruntime140.dll', 'msvcp140.dll')
+    if ($Architecture -eq 'x64') { $names += @('vcruntime140_1.dll', 'msvcp140_1.dll') }
+    foreach ($name in $names) {
+        if (-not (Test-Path -LiteralPath (Join-Path $system $name))) { return $false }
+    }
+    return $true
+}
+
+# Microsoft's own installer for that runtime, from Microsoft's address, run
+# only when Windows confirms Microsoft signed the file. It installs for the
+# whole PC, so Windows asks for administrator permission. Returns whether it
+# finished.
+function Install-VCRuntime([string]$Architecture) {
+    $name = "vc_redist.$Architecture.exe"
+    $url = "https://aka.ms/vs/17/release/$name"
+    $download = Join-Path ([IO.Path]::GetTempPath()) ('oliv-' + [Guid]::NewGuid().ToString('N') + '-' + $name)
+    try {
+        Write-Host "Downloading Microsoft's Visual C++ runtime (about 25 MB): $url"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $downloaded = $false
+        foreach ($attempt in 1..3) {
+            $client = New-Object Net.WebClient
+            try {
+                $client.DownloadFile($url, $download)
+                $downloaded = $true
+                break
+            } catch {
+                Write-Host "Download attempt $attempt failed: $($_.Exception.Message)"
+                Start-Sleep -Seconds (2 * $attempt)
+            } finally {
+                $client.Dispose()
+            }
+        }
+        if (-not $downloaded) { throw "could not download $url" }
+        $signature = Get-AuthenticodeSignature -LiteralPath $download
+        if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or
+            $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+            throw "the downloaded $name is not signed by Microsoft (signature: $($signature.Status))"
+        }
+        Write-Host "Installing it (signed by Microsoft). Windows may ask for permission."
+        $process = Start-Process -FilePath $download -ArgumentList @('/install', '/quiet', '/norestart') -Verb RunAs -Wait -PassThru
+        try { $code = $process.ExitCode } finally { $process.Dispose() }
+        # 0: installed. 3010: installed, Windows wants a restart some time.
+        # 1638: a newer version of the runtime is already installed.
+        if (@(0, 3010, 1638) -notcontains $code) { throw "Microsoft's installer ended with code $code" }
+        Write-Host "Microsoft's Visual C++ runtime is installed (installer code $code)."
+        return $true
+    } catch {
+        Write-Host "Microsoft's Visual C++ runtime was not installed: $($_.Exception.Message)"
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# A config that names a server (an existing installation) is left to work as
+# before.
+$report = Get-OlivReport
 $local = $report -and $report.engine -eq 'local'
 if ($local -and $ServerOnly) {
     Write-Host 'This config dictates on this computer, and -ServerOnly installed no ONNX Runtime: set up [server] in config.toml, or run the installer again without -ServerOnly.'
 } elseif ($local) {
     Write-Host 'Dictation runs on this computer (config.toml: [engine] mode = "local"). Audio never leaves it.'
-    if (-not $report.onnxruntime.loads) {
-        # The file is Microsoft's and still did not load: on a new Windows
-        # installation the Visual C++ runtime it needs can be missing.
-        Write-Host "ONNX Runtime did not load: $($report.onnxruntime.problem)"
-        Write-Host 'After installing that Microsoft package, run this installer again.'
+    $architecture = Get-ExecutableArchitecture $destinationExe
+    $needsRuntime = (-not $report.onnxruntime.loads) -and (-not (Test-VCRuntime $architecture))
+    if (($needsRuntime -or $InstallVCRuntime) -and -not $NoVCRuntime) {
+        if ($needsRuntime) { Write-Host "ONNX Runtime needs Microsoft's Visual C++ runtime, which this PC does not have." }
+        if (Install-VCRuntime $architecture) { $report = Get-OlivReport }
     }
-    if ($DownloadModel) {
-        if ((Invoke-Oliv @('models', 'download')) -ne 0) {
-            throw "The speech model download did not finish. Run this again to continue it: `"$destinationExe`" models download"
-        }
-    } elseif ($report.bytes_to_fetch -gt 0) {
+    if ($report -and -not $report.onnxruntime.loads) {
+        # The file is Microsoft's and still does not load.
+        Write-Host "ONNX Runtime does not load: $($report.onnxruntime.problem)"
+        Write-Host 'Dictation on this computer will not work until it does. After fixing that, run this installer again.'
+    }
+    if ($report -and $report.bytes_to_fetch -gt 0) {
         $megabytes = [Math]::Ceiling($report.bytes_to_fetch / 1000000)
-        Write-Host "The speech model is not downloaded yet ($megabytes MB, VISAI OpenSpeech, CC BY-SA 4.0). Fetch it with:"
-        Write-Host "  & `"$destinationExe`" models download"
+        if ($SkipModel) {
+            Write-Host "The speech model is not downloaded yet ($megabytes MB, VISAI OpenSpeech, CC BY-SA 4.0). Fetch it with:"
+            Write-Host "  & `"$destinationExe`" models download"
+        } else {
+            Write-Host "Downloading the speech model ($megabytes MB, once). If it is interrupted, run this installer again and it continues."
+            if ((Invoke-Oliv @('models', 'download')) -ne 0) {
+                throw "The speech model download did not finish. Run this installer again, or: `"$destinationExe`" models download"
+            }
+        }
     }
 } elseif ($DownloadModel) {
     Write-Host 'The speech model was not downloaded: config.toml sends dictation to a server ([engine] mode = "local" switches to this computer).'

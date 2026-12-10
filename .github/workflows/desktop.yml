@@ -18,6 +18,11 @@ on:
       - 'rust/crates/oliv-text-core/**'
       - '.github/workflows/desktop.yml'
   workflow_dispatch:
+    inputs:
+      cleanup_model:
+        description: "Also time the optional cleanup model (Gemma on llama.cpp, a 3.1 GB download) on a Windows runner"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -84,41 +89,51 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}\oliv-models
-          key: openspeech-int8-8eec9daaaf10-60b38667eb8b-windows
+          key: openspeech-int8-8eec9daaaf10-60b38667eb8b-windows-by-installer
       - name: Fetch ONNX Runtime and the speech model with the client's own tools
         timeout-minutes: 20
         run: |
           $release = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release'
           $exe = Join-Path $release 'oliv.exe'
           $ort = Join-Path $env:RUNNER_TEMP 'onnxruntime'
-          if (-not (Test-Path -LiteralPath (Join-Path $ort 'onnxruntime.dll'))) {
-              # Not cached yet: the installer downloads Microsoft's release and
-              # checks it against its pinned SHA-256, as it does for a user
-              # who installs from a source checkout.
-              $sandbox = Join-Path $env:RUNNER_TEMP 'oliv runtime fetch'
-              $env:APPDATA = Join-Path $sandbox 'Roaming'
-              $env:LOCALAPPDATA = Join-Path $sandbox 'Local'
-              $install = Join-Path $sandbox 'Oliv'
-              # Windows PowerShell 5.1, the one every Windows 10/11 has.
-              powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy\install-client.ps1 -BinaryPath $exe -InstallDir $install -NoStart -NoAutoStart
-              if ($LASTEXITCODE -ne 0) { throw 'install-client.ps1 could not fetch ONNX Runtime' }
-              New-Item -ItemType Directory -Path $ort -Force | Out-Null
-              foreach ($name in @('onnxruntime.dll', 'ONNXRUNTIME-LICENSE.txt', 'ONNXRUNTIME-ThirdPartyNotices.txt')) {
-                  Copy-Item -LiteralPath (Join-Path $install $name) -Destination $ort
-              }
-              powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'uninstall-client.ps1') -RemoveUserData
-              if ($LASTEXITCODE -ne 0) { throw 'uninstall-client.ps1 failed' }
+          # The installer, as a user runs it from a source checkout, with
+          # Windows PowerShell 5.1 (the one every Windows 10/11 has): it
+          # downloads Microsoft's ONNX Runtime and checks it against its pinned
+          # SHA-256 (unless the cache holds the file), then downloads the
+          # speech model, about 545 MB from Hugging Face with each file
+          # checked against its SHA-256 (nothing when the cache holds it).
+          # -InstallVCRuntime also runs the step a PC without Microsoft's
+          # Visual C++ runtime gets: Microsoft's installer, signature checked.
+          $sandbox = Join-Path $env:RUNNER_TEMP 'oliv first install'
+          $env:APPDATA = Join-Path $sandbox 'Roaming'
+          $env:LOCALAPPDATA = Join-Path $sandbox 'Local'
+          $env:OLIV_MODELS_DIR = Join-Path $env:RUNNER_TEMP 'oliv-models'
+          $install = Join-Path $sandbox 'Oliv'
+          $arguments = @('-BinaryPath', $exe, '-InstallDir', $install, '-NoStart', '-NoAutoStart', '-InstallVCRuntime')
+          $cached = Join-Path $ort 'onnxruntime.dll'
+          if (Test-Path -LiteralPath $cached) { $arguments += @('-OnnxRuntimePath', $cached) }
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File deploy\install-client.ps1 @arguments 2>&1 | Tee-Object -Variable installLog
+          if ($LASTEXITCODE -ne 0) { throw 'install-client.ps1 failed' }
+          $shown = ($installLog | Out-String)
+          if ($shown -notmatch "Visual C\+\+ runtime is installed") { throw "Microsoft's Visual C++ runtime installer did not finish" }
+          if ($shown -match 'ONNX Runtime does not load') { throw 'ONNX Runtime does not load after the install' }
+          $report = (& (Join-Path $install 'oliv.exe') models --json) | ConvertFrom-Json
+          if (-not $report.ok -or $report.bytes_to_fetch -ne 0 -or -not $report.onnxruntime.loads) {
+              throw "The installer left dictation on this computer unready: $($report | ConvertTo-Json -Compress -Depth 4)"
           }
+          New-Item -ItemType Directory -Path $ort -Force | Out-Null
+          foreach ($name in @('onnxruntime.dll', 'ONNXRUNTIME-LICENSE.txt', 'ONNXRUNTIME-ThirdPartyNotices.txt')) {
+              Copy-Item -LiteralPath (Join-Path $install $name) -Destination $ort -Force
+          }
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $install 'uninstall-client.ps1') -RemoveUserData
+          if ($LASTEXITCODE -ne 0) { throw 'uninstall-client.ps1 failed' }
+          # The uninstaller leaves a model folder named by OLIV_MODELS_DIR alone.
+          if (@(Get-ChildItem -LiteralPath $env:OLIV_MODELS_DIR -Recurse -File).Count -lt 8) { throw 'The uninstaller removed model files outside its own folders' }
           # Beside the built executable, where the installer and the package
           # step look for it.
           Copy-Item -Path (Join-Path $ort '*') -Destination $release -Force
-          $env:OLIV_MODELS_DIR = Join-Path $env:RUNNER_TEMP 'oliv-models'
           $env:APPDATA = Join-Path $env:RUNNER_TEMP 'oliv model fetch\Roaming'
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'oliv model fetch\Local'
-          # Nothing to do when the cache held every file; otherwise about
-          # 545 MB from Hugging Face, each file checked against its SHA-256.
-          & $exe models download
-          if ($LASTEXITCODE -ne 0) { throw 'oliv models download failed' }
           & $exe models verify
           if ($LASTEXITCODE -ne 0) { throw 'oliv models verify failed' }
           & $exe models
@@ -137,6 +152,71 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'library on-device test failed' }
           cargo test --locked --test cli_workflow on_device_ -- --ignored --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'CLI on-device test failed' }
+      # Manual runs only: what the optional cleanup model costs on this runner.
+      # llama.cpp's own Windows build (the release OLIV's server uses) runs
+      # Gemma 4 E2B on the processor; the recording with a name in it goes
+      # through the speech model, the text pipeline's gate and that server.
+      - name: Optional cleanup model on this runner (Gemma on llama.cpp)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_model && matrix.runner == 'windows-2025' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          OLIV_MODELS_DIR: ${{ runner.temp }}\oliv-models
+          OLIV_ONNXRUNTIME_DYLIB: ${{ runner.temp }}\onnxruntime\onnxruntime.dll
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'cleanup-model'
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          function Get-Checked([string]$Url, [string]$File, [string]$Sha256) {
+              curl.exe -fL --silent --show-error --retry 5 --retry-all-errors -C - -o $File $Url
+              if ($LASTEXITCODE -ne 0) { throw "could not download $Url" }
+              $hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($hash -ne $Sha256) { throw "$File has SHA-256 $hash, expected $Sha256" }
+              Write-Host ("{0}: {1:N0} MB, SHA-256 ok" -f (Split-Path -Leaf $File), ((Get-Item -LiteralPath $File).Length / 1MB))
+          }
+          $zip = Join-Path $work 'llama-b11223-bin-win-cpu-x64.zip'
+          Get-Checked 'https://github.com/ggml-org/llama.cpp/releases/download/b11223/llama-b11223-bin-win-cpu-x64.zip' $zip 'ce7449915ae43a574e0bd6fbe70a9722e57e901fd9e318a4338fbbf0872ad6d3'
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $work 'llama') -Force
+          $server = Get-ChildItem -LiteralPath (Join-Path $work 'llama') -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
+          if (-not $server) { throw 'llama-server.exe is not in the archive' }
+          $gguf = Join-Path $work 'gemma-4-E2B-it-Q4_K_M.gguf'
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          Get-Checked 'https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q4_K_M.gguf' $gguf '740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8'
+          Write-Host ("Model download and check: {0:N0}s" -f $timer.Elapsed.TotalSeconds)
+          $log = Join-Path $work 'llama-server.log'
+          # OLIV's server settings for Gemma, plus --swa-full so that the fixed
+          # instructions are read once and only each sentence after that.
+          $flags = @('-m', $gguf, '-c', '2048', '-np', '1', '-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0',
+              '--reasoning', 'off', '--swa-full', '--host', '127.0.0.1', '--port', '18080', '--no-webui')
+          $timer.Restart()
+          $llama = Start-Process -FilePath $server.FullName -ArgumentList $flags -NoNewWindow -PassThru `
+              -RedirectStandardError $log -RedirectStandardOutput (Join-Path $work 'llama-server.out')
+          try {
+              while ($true) {
+                  if ($llama.HasExited) { throw 'llama-server stopped while loading the model' }
+                  try {
+                      $health = Invoke-WebRequest -Uri 'http://127.0.0.1:18080/health' -UseBasicParsing -TimeoutSec 2
+                      if ($health.StatusCode -eq 200) { break }
+                  } catch { }
+                  if ($timer.Elapsed.TotalSeconds -gt 300) { throw 'llama-server did not become ready' }
+                  Start-Sleep -Seconds 1
+              }
+              Write-Host ("llama-server ready after {0:N0}s" -f $timer.Elapsed.TotalSeconds)
+              $processor = Get-CimInstance Win32_Processor | Select-Object -First 1
+              Write-Host "Processor: $($processor.Name.Trim()), $($processor.NumberOfCores) cores, $($processor.NumberOfLogicalProcessors) logical"
+              $env:OLIV_TEST_CLEANUP_URL = 'http://127.0.0.1:18080'
+              cargo test --locked -p oliv-local --test on_device the_public_clip -- --ignored --nocapture
+              if ($LASTEXITCODE -ne 0) { throw 'the recording did not come back with the name in English' }
+              $llama.Refresh()
+              Write-Host ("llama-server memory: {0:N0} MB working set, {1:N0} MB private, {2:N0} MB peak working set" -f `
+                  ($llama.WorkingSet64 / 1MB), ($llama.PrivateMemorySize64 / 1MB), ($llama.PeakWorkingSet64 / 1MB))
+              Select-String -LiteralPath $log -Pattern 'prompt eval time|       eval time|      total time' | ForEach-Object { $_.Line }
+          } catch {
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 }
+              throw
+          } finally {
+              if (-not $llama.HasExited) { Stop-Process -InputObject $llama -Force }
+          }
       - name: Installed client dictates on this computer (Windows PowerShell 5.1)
         id: installed_on_device
         continue-on-error: true
@@ -427,7 +507,7 @@ jobs:
               }
           }
           $installer = Join-Path $env:GITHUB_WORKSPACE 'desktop\deploy\install-client.ps1'
-          $installArgs = @('-BinaryPath', ('"{0}"' -f $sourceExe), '-NoStart', '-NoAutoStart')
+          $installArgs = @('-BinaryPath', ('"{0}"' -f $sourceExe), '-NoStart', '-NoAutoStart', '-SkipModel')
           Invoke-Script $installer $installArgs
           $exe = Join-Path $install 'oliv.exe'
           $null = Invoke-Bounded $exe @('--help')
@@ -539,7 +619,7 @@ jobs:
               $runKey.DeleteValue($runName, $false)
               $runKey.SetValue($sentinelName, 'preserve unrelated startup', [Microsoft.Win32.RegistryValueKind]::String)
               # Do not launch a daemon here; the previous step covers launch/IPC.
-              & .\deploy\install-client.ps1 -BinaryPath $sourceExe -NoStart
+              & .\deploy\install-client.ps1 -BinaryPath $sourceExe -NoStart -SkipModel
               $registered = $runKey.GetValue($runName)
               $launcherSuffix = ' -File "{0}"' -f (Join-Path $install 'start-oliv.ps1')
               if (-not $registered -or -not $registered.EndsWith($launcherSuffix) -or $registered -notlike '*-WindowStyle Hidden*') {
@@ -547,7 +627,7 @@ jobs:
               }
               if ($runKey.GetValue($sentinelName) -ne 'preserve unrelated startup') { throw 'Install changed unrelated startup values' }
               # A second install must accept the existing value and keep it stable.
-              & .\deploy\install-client.ps1 -BinaryPath $sourceExe -NoStart
+              & .\deploy\install-client.ps1 -BinaryPath $sourceExe -NoStart -SkipModel
               if ($runKey.GetValue($runName) -ne $registered) { throw 'Upgrade changed startup registration' }
               & (Join-Path $install 'uninstall-client.ps1')
               if ($runKey.GetValueNames() -contains $runName) { throw 'Uninstall left its startup value behind' }
@@ -560,7 +640,7 @@ jobs:
               $uninstaller = Join-Path $env:GITHUB_WORKSPACE 'desktop\deploy\uninstall-client.ps1'
               Push-Location $sandbox
               try {
-                  & $installer -BinaryPath $sourceExe -InstallDir ('.\' + $customName) -NoStart
+                  & $installer -BinaryPath $sourceExe -InstallDir ('.\' + $customName) -NoStart -SkipModel
                   if (-not (Test-Path -LiteralPath (Join-Path $customInstall 'oliv.exe'))) { throw 'Custom path resolved outside the PowerShell location' }
                   $customStartup = $runKey.GetValue($runName)
                   if (-not $customStartup.EndsWith((' -File "{0}"' -f (Join-Path $customInstall 'start-oliv.ps1')))) {
@@ -568,7 +648,7 @@ jobs:
                   }
                   $otherInstall = Join-Path $sandbox 'conflicting installation'
                   $rejected = $false
-                  try { & $installer -BinaryPath $sourceExe -InstallDir $otherInstall -NoStart }
+                  try { & $installer -BinaryPath $sourceExe -InstallDir $otherInstall -NoStart -SkipModel }
                   catch { $rejected = $true }
                   if (-not $rejected) { throw 'Installer overwrote another installation startup entry' }
                   if ($runKey.GetValue($runName) -ne $customStartup) { throw 'Rejected install changed startup registration' }
