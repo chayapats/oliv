@@ -214,15 +214,19 @@ fn exact_text() -> bool {
 /// For comparison only: Microsoft's library started as the client must never
 /// start it, without the telemetry switch, so that CI can show what the
 /// library leaves in the user's folders then (see `oliv_local::telemetry`).
-/// It goes around the engine's check on purpose. Run it on its own process
-/// with `ORT_DISABLE_TELEMETRY` unset; it checks nothing about the text.
+/// It goes around the engine's check on purpose. Run it in its own process
+/// with `ORT_DISABLE_TELEMETRY` and `ORT_RUNNING_UNIT_TESTS` unset, and without
+/// a CI service's variables (`CI`, `GITHUB_ACTIONS`, ...), which keep the
+/// library quiet by themselves; it checks nothing about the text.
 #[test]
 #[ignore = "for comparison in CI: starts ONNX Runtime without the telemetry switch"]
 fn onnx_runtime_started_without_the_telemetry_switch() {
-    assert!(
-        !oliv_local::telemetry::switched_off(),
-        "unset ORT_DISABLE_TELEMETRY for this comparison"
-    );
+    for name in [oliv_local::telemetry::SWITCH, oliv_local::telemetry::QUIET] {
+        assert!(
+            std::env::var_os(name).is_none(),
+            "unset {name} for this comparison"
+        );
+    }
     let store = store();
     let library = oliv_local::runtime::library_path().unwrap();
     oliv_openspeech::init(&library).unwrap();

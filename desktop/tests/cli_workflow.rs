@@ -23,6 +23,23 @@ fn user_agent() -> String {
     format!("user-agent: oliv-{os}/{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The variables by which ONNX Runtime 1.32.0 recognises a CI service.
+const CI_VARIABLES: [&str; 13] = [
+    "CI",
+    "TF_BUILD",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "TRAVIS",
+    "JENKINS_URL",
+    "CODEBUILD_BUILD_ID",
+    "BUILDKITE",
+    "TEAMCITY_VERSION",
+    "APPVEYOR",
+    "BITBUCKET_BUILD_NUMBER",
+    "SYSTEM_TEAMFOUNDATIONCOLLECTIONURI",
+];
+
 struct Sandbox(PathBuf);
 
 impl Sandbox {
@@ -90,6 +107,11 @@ impl Sandbox {
             .env("no_proxy", "127.0.0.1,localhost")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // ONNX Runtime keeps quiet by itself when it sees a CI service; here
+        // the client's own telemetry switch must do that (see usage_stores).
+        for name in CI_VARIABLES {
+            cmd.env_remove(name);
+        }
         cmd
     }
 

@@ -259,7 +259,10 @@ under `desktop/**` (and the workflow itself) and on manual dispatch: a Windows S
 build, PowerShell 5.1 installer and startup-registry lifecycle, packaged ZIP +
 SHA-256 artifacts kept 14 days) and a Linux job (format, Clippy, tests). Both
 dictate the public recordings on the runner and check that ONNX Runtime keeps no
-usage store when the client runs it. Some Windows
+usage store (and, on Windows, writes no event-tracing event) when the client runs
+it, against a comparison run without the client's switches that must show them.
+ONNX Runtime keeps quiet by itself when it sees a CI service's variables (`CI`,
+`GITHUB_ACTIONS`, ...), so those checks and the CLI tests remove them. Some Windows
 test steps use `continue-on-error` to collect more evidence, and a final gate fails
 the job if any suite failed: check every job, not just the build step, before
 handing out a binary. There is no release publishing, code signing or auto-update

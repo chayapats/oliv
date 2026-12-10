@@ -154,11 +154,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CLI on-device test failed' }
       # ONNX Runtime's usage telemetry. Microsoft's macOS and Linux builds keep
       # a usage store (Microsoft/DeveloperTools/.onnxruntime) unless
-      # ORT_DISABLE_TELEMETRY=1 is set when the library starts; the client
-      # sets it first thing in main. Here: a dictation by the client leaves no
-      # such folder in this Windows profile, what the library leaves when it is
-      # started without the switch (comparison test), and what both send to
-      # ONNX Runtime's event tracing provider (ETW, Microsoft.ML.ONNXRuntime).
+      # ORT_DISABLE_TELEMETRY=1 is set when the library starts; the Windows
+      # build writes to event tracing (ETW, provider Microsoft.ML.ONNXRuntime)
+      # unless ORT_RUNNING_UNIT_TESTS=1 keeps the provider from registering.
+      # The client sets both first thing in main. Here, with the CI variables
+      # that keep the library quiet by themselves removed: a dictation by the
+      # client leaves no usage folder in this profile and writes no event to
+      # the provider; the library started without OLIV's switches (comparison
+      # test) shows that the trace does see its events.
       - name: ONNX Runtime keeps no usage data (telemetry switch)
         id: telemetry_switch
         continue-on-error: true
@@ -176,6 +179,7 @@ jobs:
                       Where-Object { $_.Name -in '.onnxruntime', 'DeveloperTools' } | ForEach-Object FullName
               }
           }
+          $script:providerEvents = @{}
           function Invoke-Traced([string]$Label, [scriptblock]$Run) {
               $etl = Join-Path $env:RUNNER_TEMP "ort-$Label.etl"
               logman start "ort-$Label" -p $provider 0xffffffffffffffff 0xff -o $etl -ets | Out-Null
@@ -184,16 +188,22 @@ jobs:
               $xml = Join-Path $env:RUNNER_TEMP "ort-$Label.xml"
               tracerpt $etl -o $xml -of XML -y | Out-Null
               $text = if (Test-Path $xml) { Get-Content -Raw $xml } else { '' }
-              $events = [regex]::Matches($text, '(?s)<Event xmlns.*?</Event>')
-              $names = [regex]::Matches($text, '<Task>([^<]*)</Task>') | ForEach-Object { $_.Groups[1].Value }
+              $events = @([regex]::Matches($text, '(?s)<Event xmlns.*?</Event>') |
+                  Where-Object { $_.Value -match '3a26b1ff-7484-7484-7484-15261f42614d' })
+              $script:providerEvents[$Label] = $events.Count
               "${Label}: $($events.Count) events from ONNX Runtime's trace provider"
-              $names | Group-Object | ForEach-Object { "  $($_.Name): $($_.Count)" }
-              $events | Select-Object -First 3 | ForEach-Object {
+              $events | ForEach-Object { [regex]::Match($_.Value, '<Task>([^<]*)</Task>').Groups[1].Value } |
+                  Group-Object | ForEach-Object { "  $($_.Name): $($_.Count)" }
+              $events | Select-Object -First 1 | ForEach-Object {
                   $one = $_.Value -replace '\s+', ' '
                   '  ' + $one.Substring(0, [Math]::Min(1500, $one.Length))
               }
           }
-          Remove-Item Env:ORT_DISABLE_TELEMETRY -ErrorAction SilentlyContinue
+          foreach ($name in @('ORT_DISABLE_TELEMETRY', 'ORT_RUNNING_UNIT_TESTS', 'CI', 'TF_BUILD', 'GITHUB_ACTIONS',
+                  'GITLAB_CI', 'CIRCLECI', 'TRAVIS', 'JENKINS_URL', 'CODEBUILD_BUILD_ID', 'BUILDKITE',
+                  'TEAMCITY_VERSION', 'APPVEYOR', 'BITBUCKET_BUILD_NUMBER', 'SYSTEM_TEAMFOUNDATIONCOLLECTIONURI')) {
+              Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+          }
           $before = @(Get-Stores)
           "Before: $($before.Count) folders named .onnxruntime or DeveloperTools"; $before
           $exe = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe'
@@ -211,6 +221,8 @@ jobs:
           "After ONNX Runtime without the switch: $($control.Count) new folders"
           foreach ($folder in $control) { $folder; Get-ChildItem -LiteralPath $folder -Force -Recurse | ForEach-Object { "  $($_.FullName) $($_.Length)" } }
           if ($client.Count -ne 0) { throw 'a dictation by the client left an ONNX Runtime usage folder' }
+          if ($script:providerEvents['without-switch'] -eq 0) { throw 'the trace saw no ONNX Runtime event even without the switches' }
+          if ($script:providerEvents['client'] -ne 0) { throw 'a dictation by the client wrote events to ONNX Runtime''s trace provider' }
       # Manual runs only: what the optional cleanup model costs on this runner.
       # llama.cpp's own Windows build (the release OLIV's server uses) runs
       # Gemma 4 E2B on the processor; the recording with a name in it goes
@@ -855,7 +867,8 @@ jobs:
       # ONNX Runtime's usage telemetry: started without ORT_DISABLE_TELEMETRY=1
       # (comparison test) Microsoft's Linux build keeps a usage store in the
       # home folder; a dictation by the client, which sets the switch first
-      # thing in main, must leave none. Each run gets an empty home folder.
+      # thing in main, must leave none. Each run gets an empty home folder and
+      # none of the CI variables that keep the library quiet by themselves.
       - name: ONNX Runtime keeps no usage data (telemetry switch)
         timeout-minutes: 10
         env:
@@ -863,12 +876,15 @@ jobs:
           OLIV_ONNXRUNTIME_DYLIB: ${{ runner.temp }}/onnxruntime/libonnxruntime.so
         run: |
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          unset ORT_DISABLE_TELEMETRY
+          unset ORT_DISABLE_TELEMETRY ORT_RUNNING_UNIT_TESTS
+          quiet_ci="CI TF_BUILD GITHUB_ACTIONS GITLAB_CI CIRCLECI TRAVIS JENKINS_URL CODEBUILD_BUILD_ID BUILDKITE TEAMCITY_VERSION APPVEYOR BITBUCKET_BUILD_NUMBER SYSTEM_TEAMFOUNDATIONCOLLECTIONURI"
           stores() { find "$1" -type d \( -name .onnxruntime -o -name DeveloperTools \) 2>/dev/null | sort; }
           # The library's store goes under $XDG_CACHE_HOME, else $HOME/.cache.
           as_home() {
             home="$1"; shift; mkdir -p "$home"
-            env -u XDG_CACHE_HOME -u XDG_DATA_HOME HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" "$@"
+            # shellcheck disable=SC2086
+            env -u XDG_CACHE_HOME -u XDG_DATA_HOME $(printf -- '-u %s ' $quiet_ci) \
+              HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" "$@"
           }
           before=$(stores "$HOME"; stores /tmp)
           cargo build --locked
@@ -877,7 +893,9 @@ jobs:
           as_home "$RUNNER_TEMP/home-without-switch" cargo test --locked -p oliv-local --test on_device \
             onnx_runtime_started_without_the_telemetry_switch -- --ignored --nocapture
           echo "Without the switch:"; find "$RUNNER_TEMP/home-without-switch" -type f -printf '  %P %s bytes\n'
-          [ -n "$(stores "$RUNNER_TEMP/home-without-switch")" ] || echo "::notice::ONNX Runtime kept no usage store without the switch"
+          if [ -z "$(stores "$RUNNER_TEMP/home-without-switch")" ]; then
+            echo "::error::without the switch ONNX Runtime kept no usage store either: this check would see nothing"; exit 1
+          fi
           echo "The client:"; find "$RUNNER_TEMP/home-client" -type f -printf '  %P %s bytes\n'
           after=$(stores "$HOME"; stores /tmp)
           [ "$before" = "$after" ] || { echo "New usage folders in the runner's home or /tmp:"; diff <(echo "$before") <(echo "$after") || true; }

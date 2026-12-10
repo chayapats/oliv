@@ -44,8 +44,9 @@ impl std::fmt::Display for LoadError {
             LoadError::Model(why) => write!(f, "{why}. Check the files with `oliv models verify`"),
             LoadError::Telemetry => write!(
                 f,
-                "ONNX Runtime is not loaded: its usage telemetry would not be switched off ({}=1 was not set when the program started)",
-                telemetry::SWITCH
+                "ONNX Runtime is not loaded: its usage telemetry would not be switched off ({}=1 and {}=1 were not set when the program started)",
+                telemetry::SWITCH,
+                telemetry::QUIET
             ),
         }
     }
@@ -144,10 +145,14 @@ mod tests {
 
     #[test]
     fn the_library_is_not_loaded_while_its_telemetry_is_on() {
-        // One test owns the variable: tests in this binary run in parallel.
+        // One test owns the variables: tests in this binary run in parallel.
         unsafe { std::env::remove_var(telemetry::SWITCH) };
+        unsafe { std::env::remove_var(telemetry::QUIET) };
         assert_eq!(load_runtime(), Err(LoadError::Telemetry));
         unsafe { std::env::set_var(telemetry::SWITCH, "0") };
+        assert_eq!(load_runtime(), Err(LoadError::Telemetry));
+        // The macOS and Linux switch alone leaves Windows' event tracing on.
+        unsafe { std::env::set_var(telemetry::SWITCH, "1") };
         assert_eq!(load_runtime(), Err(LoadError::Telemetry));
         unsafe { telemetry::switch_off() };
         assert!(telemetry::switched_off());

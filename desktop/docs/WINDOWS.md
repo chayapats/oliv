@@ -80,19 +80,24 @@ does not load; install Microsoft's package yourself and run the installer again.
 
 ### Usage data from ONNX Runtime
 
-Microsoft's ONNX Runtime can report usage to Microsoft. OLIV switches that off
-before the library starts (`oliv.exe` sets `ORT_DISABLE_TELEMETRY=1` for itself and
-calls the library's own off switch) and refuses to load the library otherwise. On
-GitHub's Windows runners, with or without that switch, the library keeps no usage
-store on disk (no `Microsoft\DeveloperTools\.onnxruntime` under `%LOCALAPPDATA%`,
-`%APPDATA%`, `%USERPROFILE%`, `%ProgramData%` or `%TEMP%`; CI checks this on every
-run). It does write three events to Windows' event tracing each time it starts,
-the switch or not: `ProcessInfo` (ONNX Runtime version, processor model, number of
-processors, memory size) and two that mark its start-up. Nothing about audio or
-text is in them. `ProcessInfo` is marked as Windows diagnostic data, so whether
-Windows sends it to Microsoft is decided by the PC's diagnostic data setting
-(Settings, Privacy & security, Diagnostics & feedback); OLIV cannot stop it from
-inside, because the library writes it while it starts.
+Microsoft's ONNX Runtime can report usage to Microsoft. On Windows it does that
+through Windows' event tracing: left alone, each time it starts it writes a
+`ProcessInfo` event (ONNX Runtime version, processor model, number of processors,
+memory size; marked as Windows diagnostic data, which Windows passes on as the PC's
+diagnostic data setting allows) and two that mark its start-up, before the
+library's own off switch can be called. The only thing that stops this is the
+variable `ORT_RUNNING_UNIT_TESTS=1`, a signal ONNX Runtime's own test harness uses
+(in 1.32.0 only its telemetry code reads it): with it the library does not register
+its event-tracing provider at all. `oliv.exe` sets it, and `ORT_DISABLE_TELEMETRY=1`
+(the switch Microsoft's macOS and Linux builds read), for itself before the library
+starts, calls the library's off switch too, and refuses to load the library
+otherwise.
+
+CI checks this on every run on GitHub's Windows runners: a dictation by `oliv.exe`
+writes no event to ONNX Runtime's provider (`Microsoft.ML.ONNXRuntime`), while the
+library started without OLIV's switches does; and neither leaves a usage store on
+disk (no `Microsoft\DeveloperTools\.onnxruntime` under `%LOCALAPPDATA%`,
+`%APPDATA%`, `%USERPROFILE%`, `%ProgramData%` or `%TEMP%`).
 
 ### Licences of what is downloaded
 
@@ -213,8 +218,9 @@ config/data, synthetic silence, two public recordings and a loopback HTTP server
   after the idle time. The log prints the load and decoding times and the memory
   used on that runner;
 - ONNX Runtime's usage data: a dictation by `oliv.exe` must leave no usage store in
-  the runner's profile; the log shows what the library writes to Windows' event
-  tracing, and what it leaves when started without OLIV's switch (a comparison test);
+  the runner's profile and write no event to the library's event-tracing provider,
+  while the library started without OLIV's switches (a comparison test) must be
+  seen writing events, so the check is known to work;
 
 - the real executable against mock HTTP: options/bearer key/WAV contract, history,
   configured timeout, errors, cooldown, retry and concurrent retry;

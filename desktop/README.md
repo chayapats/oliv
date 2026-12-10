@@ -150,12 +150,13 @@ text is sent, never audio. If the model is not running, takes longer than
 `cleanup_timeout_seconds` (15), or answers with something the pipeline's guards
 reject, the rules' text is used.
 
-**Usage data.** Microsoft's ONNX Runtime can report usage to Microsoft; `oliv`
-switches that off before the library starts and refuses to load it otherwise. On
-Windows the library still writes one start-up event with its version, the
-processor model and the memory size to Windows' event tracing, which Windows passes
-on only as the PC's diagnostic data setting allows. Nothing about audio or text is
-in it. Details in [docs/WINDOWS.md](docs/WINDOWS.md#usage-data-from-onnx-runtime).
+**Usage data.** Microsoft's ONNX Runtime can report usage to Microsoft: on macOS
+and Linux it keeps a store for that in the home folder, on Windows it writes
+start-up events (its version, the processor model, the memory size) to Windows'
+event tracing. `oliv` switches both off before the library starts and refuses to
+load it otherwise; CI checks on every run that a dictation leaves no store and
+writes no such event. Details in
+[docs/WINDOWS.md](docs/WINDOWS.md#usage-data-from-onnx-runtime).
 
 ## Server and key
 
