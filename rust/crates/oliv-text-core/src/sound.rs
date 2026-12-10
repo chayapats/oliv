@@ -942,8 +942,9 @@ fn english_symbols(word: &str, soft_g: bool, hard_ch: bool, short: bool) -> Vec<
         text = text.replace(from, to);
     }
     let letters: Vec<char> = text.chars().collect();
+    // `k` may be past the end (`is_vowel(i + 1)` after a word's last letter).
     let is_vowel = |k: usize| -> bool {
-        let before = k > 0 && "aeiou".contains(letters[k - 1]);
+        let before = k > 0 && letters.get(k - 1).is_some_and(|p| "aeiou".contains(*p));
         let vowel_next = letters.get(k + 1).is_some_and(|n| "aeiou".contains(*n));
         letters.get(k).is_some_and(|c| {
             "aeiou12".contains(*c)
@@ -1408,6 +1409,24 @@ mod tests {
         ] {
             assert!(vowel_apart(thai, english) <= 0.1, "{thai} {english}");
         }
+    }
+
+    #[test]
+    fn a_word_that_is_only_u_is_read_to_its_end() {
+        // `U City`, listed for Thai ContextASR Bench b-i-0002, where OpenSpeech
+        // wrote `U City` too: read without its spelling, `U` is the word `u`,
+        // and looking past its last letter panicked.
+        for (said, term) in [
+            ("U City", "U City"),
+            ("ส่วน U City", "U City"),
+            ("u", "you"),
+            ("U2", "U2"),
+        ] {
+            let apart = vowel_apart(said, term);
+            assert!((0.0..=1.0).contains(&apart), "{said} {term}: {apart}");
+        }
+        assert_eq!(vowel_apart("U City", "U City"), 0.0);
+        assert!(vowel_apart("ยูซิตี้", "U City") <= 0.1);
     }
 
     #[test]
