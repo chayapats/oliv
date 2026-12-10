@@ -141,7 +141,7 @@ enum LivePreviewBench {
         let offset = Int(value("--offset") ?? "") ?? 0
         let stride = max(1, Int(value("--stride") ?? "") ?? 1)
         let limit = Int(value("--limit") ?? "") ?? 0
-        let engine = value("--engine") ?? SidecarClient.defaultEngine
+        let engine = value("--engine") ?? OLIVSettings.Engine.typhoon.id
         let gap = Double(value("--gap") ?? "") ?? 1.0
         let control = args.contains("--aa")
         var mode = args.contains("--legacy") ? Mode.legacy : Mode.current

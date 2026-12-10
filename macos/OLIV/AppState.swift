@@ -41,6 +41,7 @@ enum DictationExecution: Equatable {
         switch engineID {
         case "typhoon-turbo-mlx": self = .onDevice("Typhoon")
         case "pathumma-mlx": self = .onDevice("Pathumma")
+        case "openspeech-int8": self = .onDevice("OpenSpeech")
         case "mlx-large-v3": self = .onDevice("Whisper")
         case OLIVAPIClient.engineID: self = .olivAPI
         case SidecarClient.cloudEngine: self = .groq

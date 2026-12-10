@@ -51,7 +51,7 @@ enum LivePreviewCostBench {
             FileHandle.standardError.write(Data("usage: --live-preview-bench --cost --manifest FILE --audio-root DIR\n".utf8))
             return 2
         }
-        let engine = value("--engine") ?? SidecarClient.defaultEngine
+        let engine = value("--engine") ?? OLIVSettings.Engine.typhoon.id
         let windows = (value("--windows") ?? "1,2,3,4,6,8,12").split(separator: ",").compactMap { Double($0) }
         let configs = (value("--configs") ?? "30:0,0:1,4:1").split(separator: ",").compactMap { item -> Config? in
             let parts = item.split(separator: ":").compactMap { Double($0) }

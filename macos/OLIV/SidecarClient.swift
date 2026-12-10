@@ -103,7 +103,7 @@ final class CleanupPrewarmSession {
 }
 
 final class SidecarClient {
-    static let defaultEngine = "typhoon-turbo-mlx"
+    static let defaultEngine = "openspeech-int8"
     /// The opt-in CLOUD engine id (W3-T4). Named here so the controller's
     /// cloud→local fallback and the settings gating share one source of truth.
     static let cloudEngine = "groq-large-v3"

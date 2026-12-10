@@ -14,6 +14,17 @@ actor ModelRuntime {
         "pathumma-mlx": "kinoppy555/Pathumma-whisper-th-large-v3-mlx",
         "mlx-large-v3": "mlx-community/whisper-large-v3-mlx",
     ]
+    /// OpenSpeech int8 (decoded by the Rust worker, not here): the files to
+    /// fetch, at pinned revisions. Must match the app's `OpenSpeechModel` and
+    /// oliv-sidecar/src/openspeech.rs.
+    static let openSpeech = (
+        repo: "pythainlp/pythaiasr-visai-openspeech-offline-flash-preview-onnx",
+        revision: "8eec9daaaf1073b9f5a30e51387fd4735d56579e",
+        files: ["spec.json", "mel_stats.json", "README.md", "encoder5.int8.onnx", "cross_kv3.int8.onnx",
+                "dec_prefill_argmax.int8.onnx", "dec_lean_argmax.int8.onnx"],
+        tokenizerRepo: "VISAI-AI/visai-openspeech-offline-flash-preview",
+        tokenizerRevision: "60b38667eb8ba881d532c18037aa3228a5f82e85",
+        tokenizerFiles: ["tokenizer.model", "README.md"])
     // Developer experiments only; the app's model/download UI remains Gemma.
     static let cleanupRepository = ProcessInfo.processInfo.environment["OLIV_CLEANUP_REPOSITORY"]
         ?? "mlx-community/gemma-4-e2b-it-4bit"
@@ -124,6 +135,19 @@ actor ModelRuntime {
             throw RuntimeError.missingModel
         }
         return directory
+    }
+
+    /// Every OpenSpeech file in the cache at its pinned revision.
+    private func openSpeechPresent() -> Bool {
+        let o = Self.openSpeech
+        func has(_ repo: String, _ revision: String, _ files: [String]) -> Bool {
+            guard let id = Repo.ID(rawValue: repo) else { return false }
+            return files.allSatisfy { file in
+                cache.cachedFilePath(repo: id, kind: .model, revision: revision, filename: file)
+                    .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            }
+        }
+        return has(o.repo, o.revision, o.files) && has(o.tokenizerRepo, o.tokenizerRevision, o.tokenizerFiles)
     }
 
     private func loadWhisper(_ selected: String) async throws -> WhisperModel {
@@ -340,10 +364,36 @@ actor ModelRuntime {
                     "mlx_active_bytes": Memory.activeMemory, "mlx_cache_bytes": Memory.cacheMemory]
         case "download":
             guard let repos = request["repos"] as? [String], repos.count <= 4,
-                  repos.allSatisfy({ Set(Self.repositories.values).union([Self.cleanupRepository]).contains($0) })
+                  repos.allSatisfy({ Set(Self.repositories.values).union([Self.cleanupRepository, Self.openSpeech.repo]).contains($0) })
             else { throw RuntimeError.invalidRequest }
             var downloaded = [String]()
-            for repository in repos {
+            for repository in repos where repository == Self.openSpeech.repo {
+                let id = request["id"] ?? NSNull()
+                if openSpeechPresent() {
+                    downloaded.append(repository)
+                    emit(["id": id, "event": "progress", "repo": repository, "pct": 100])
+                    continue
+                }
+                do {
+                    let configuration = URLSessionConfiguration.ephemeral
+                    configuration.timeoutIntervalForRequest = 120
+                    configuration.timeoutIntervalForResource = 24 * 3600
+                    let client = HubClient(session: URLSession(configuration: configuration), host: URL(string: "https://huggingface.co")!, cache: cache)
+                    let o = Self.openSpeech
+                    // The tokenizer is under 1 MB: the progress shown is the graphs'.
+                    _ = try await client.downloadSnapshot(of: Repo.ID(rawValue: o.tokenizerRepo)!, revision: o.tokenizerRevision,
+                                                          matching: o.tokenizerFiles)
+                    _ = try await client.downloadSnapshot(of: Repo.ID(rawValue: o.repo)!, revision: o.revision, matching: o.files,
+                                                          progressHandler: { progress in
+                        emit(["id": id, "event": "progress", "repo": repository, "pct": Int(min(1, max(0, progress.fractionCompleted)) * 100)])
+                    })
+                    guard openSpeechPresent() else { throw RuntimeError.missingModel }
+                    downloaded.append(repository)
+                } catch {
+                    return ["ok": false, "downloaded": downloaded, "failed_repo": repository, "error": "Model download failed; check network and available disk space"]
+                }
+            }
+            for repository in repos where repository != Self.openSpeech.repo {
                 if (try? snapshot(repository)) != nil {
                     downloaded.append(repository)
                     emit(["id": request["id"] ?? NSNull(), "event": "progress", "repo": repository, "pct": 100])

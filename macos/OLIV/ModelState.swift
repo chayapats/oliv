@@ -8,19 +8,21 @@
 import Foundation
 
 /// The model repos OLIV requires on first run: STT primary + cleanup. These
-/// MUST match the sidecar's shipped defaults (app/stt TyphoonTurboMLXBackend's
-/// TYPHOON_TURBO_MLX_REPO + benchmark/pipeline's DEFAULT_CLEANUP_MODEL = Gemma-E2B),
-/// so once present the first dictate is warm — and the app downloads/uses exactly
-/// the config the benchmark measured, not the old Pathumma + E4B pair.
+/// MUST match the app's default engine (`SidecarClient.defaultEngine`,
+/// OpenSpeech int8, decoded by the Rust worker on the CPU) and the cleanup
+/// model (Gemma-E2B), so once present the first dictate is warm.
 enum RequiredModels {
-    static let stt = "chayapats/typhoon-whisper-turbo-mlx"
+    static let stt = OpenSpeechModel.repo
+    /// Typhoon Whisper Turbo MLX, the default engine before OpenSpeech.
+    static let typhoon = "chayapats/typhoon-whisper-turbo-mlx"
     static let cleanup = "mlx-community/gemma-4-e2b-it-4bit"
     static let all: [String] = [stt, cleanup]
 
     /// The name shown in onboarding and Settings, in the user's language.
     static func displayName(_ repo: String) -> String {
         switch repo {
-        case stt: return String(localized: "Thai STT (Typhoon Whisper Turbo MLX)")
+        case stt: return String(localized: "Thai STT (OpenSpeech int8)")
+        case typhoon: return String(localized: "Thai STT (Typhoon Whisper Turbo MLX)")
         case cleanup: return String(localized: "Cleanup (Gemma-E2B)")
         default: return repo
         }
@@ -29,10 +31,38 @@ enum RequiredModels {
     /// The same name in English, for the support report (Diagnostics).
     static func reportName(_ repo: String) -> String {
         switch repo {
-        case stt: return "Thai STT (Typhoon Whisper Turbo MLX)"
+        case stt: return "Thai STT (OpenSpeech int8)"
+        case typhoon: return "Thai STT (Typhoon Whisper Turbo MLX)"
         case cleanup: return "Cleanup (Gemma-E2B)"
         default: return repo
         }
+    }
+}
+
+/// VISAI OpenSpeech (offline) in PyThaiNLP's int8 export, at pinned revisions.
+/// The int8 repository has no tokenizer: that file comes from VISAI's own.
+/// Must match the Rust worker (oliv-sidecar/src/openspeech.rs) and the
+/// inference helper's download (ModelRuntime.openSpeech).
+enum OpenSpeechModel {
+    static let repo = "pythainlp/pythaiasr-visai-openspeech-offline-flash-preview-onnx"
+    static let revision = "8eec9daaaf1073b9f5a30e51387fd4735d56579e"
+    static let files = ["spec.json", "encoder5.int8.onnx", "cross_kv3.int8.onnx",
+                        "dec_prefill_argmax.int8.onnx", "dec_lean_argmax.int8.onnx"]
+    static let tokenizerRepo = "VISAI-AI/visai-openspeech-offline-flash-preview"
+    static let tokenizerRevision = "60b38667eb8ba881d532c18037aa3228a5f82e85"
+
+    /// Every file of the pinned snapshots present (through its link), and the
+    /// bytes both repositories hold.
+    nonisolated static func diskInfo() -> (present: Bool, bytes: Int64) {
+        let fm = FileManager.default
+        let graphs = (SidecarClient.repoCacheDir(repo) as NSString).appendingPathComponent("snapshots/\(revision)")
+        let tokenizer = (SidecarClient.repoCacheDir(tokenizerRepo) as NSString)
+            .appendingPathComponent("snapshots/\(tokenizerRevision)/tokenizer.model")
+        let present = files.allSatisfy { fm.fileExists(atPath: (graphs as NSString).appendingPathComponent($0)) }
+            && fm.fileExists(atPath: tokenizer)
+        let bytes = ModelState.diskInfo(atDir: SidecarClient.repoCacheDir(repo)).bytes
+            + ModelState.diskInfo(atDir: SidecarClient.repoCacheDir(tokenizerRepo)).bytes
+        return (present && bytes > 0, bytes)
     }
 }
 
@@ -169,7 +199,8 @@ final class ModelState: ObservableObject {
     /// we count only regular files to avoid double-counting the linked
     /// snapshot copies.
     nonisolated static func diskInfo(_ repo: String) -> (present: Bool, bytes: Int64) {
-        diskInfo(atDir: SidecarClient.repoCacheDir(repo))
+        if repo == OpenSpeechModel.repo { return OpenSpeechModel.diskInfo() }
+        return diskInfo(atDir: SidecarClient.repoCacheDir(repo))
     }
 
     /// Path-based worker (seam for hermetic tests). The repo dir is symlink-

@@ -184,6 +184,7 @@ extension OLIVSettings.Engine {
         case Self.typhoon.id: return "Typhoon Whisper Turbo"
         case Self.pathumma.id: return "Pathumma"
         case Self.mlxLarge.id: return "Whisper large-v3"
+        case Self.openSpeech.id: return "OpenSpeech"
         case Self.groq.id: return "Groq"
         case Self.olivAPI.id: return "OLIV API"
         default: return displayName
@@ -195,6 +196,7 @@ extension OLIVSettings.Engine {
         case Self.typhoon.id: return String(localized: "Built for Thai and English, including mixed-language speech.")
         case Self.pathumma.id: return String(localized: "An alternative Thai model from earlier OLIV versions.")
         case Self.mlxLarge.id: return String(localized: "For dictation that is mostly in English.")
+        case Self.openSpeech.id: return String(localized: "VISAI OpenSpeech for Thai and English, on the CPU in less memory. No live preview.")
         case Self.groq.id: return String(localized: "Whisper large-v3 hosted by Groq, with local fallback.")
         case Self.olivAPI.id: return String(localized: "Transcription and cleanup on your configured OLIV server.")
         default: return displayName

@@ -21,7 +21,7 @@ struct GeneralSettingsView: View {
                 Divider()
                 SettingsToggle(title: "Show recording indicator", detail: "See a floating waveform while you dictate, plus recording and processing status.",
                                isOn: $settings.showRecordingIndicator)
-                SettingsToggle(title: "Show words as you speak", detail: "Preview your words in the recording indicator while you hold the key. The text OLIV types still comes from the full pass after you let go. On-device engines only.",
+                SettingsToggle(title: "Show words as you speak", detail: "Preview your words in the recording indicator while you hold the key. The text OLIV types still comes from the full pass after you let go. Typhoon, Pathumma and Whisper only: OpenSpeech has no preview.",
                                isOn: $settings.livePreview)
                     .disabled(!settings.showRecordingIndicator)
             }

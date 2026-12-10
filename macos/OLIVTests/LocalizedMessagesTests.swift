@@ -29,7 +29,9 @@ final class LocalizedMessagesTests: XCTestCase {
 
     func testSupportReportStaysEnglish() {
         let info = RepoInfo(repo: RequiredModels.stt, present: false, bytes: 0)
-        XCTAssertEqual(info.reportName, "Thai STT (Typhoon Whisper Turbo MLX)")
+        XCTAssertEqual(info.reportName, "Thai STT (OpenSpeech int8)")
+        XCTAssertEqual(RepoInfo(repo: RequiredModels.typhoon, present: false, bytes: 0).reportName,
+                       "Thai STT (Typhoon Whisper Turbo MLX)")
         XCTAssertEqual(info.reportSizeText, "Not downloaded")
         XCTAssertEqual(LastDictationStats(chars: 5, sttSeconds: 0.3, cleanupSeconds: 0.2).summary, "0.5s · 5 chars")
     }
@@ -42,6 +44,7 @@ final class LocalizedMessagesTests: XCTestCase {
                        "คลาวด์ · OLIV API")
         XCTAssertEqual(ResultReport.engineLabel(OLIVAPIClient.engineID), "Cloud · OLIV API (\(OLIVAPIClient.engineID))")
         XCTAssertEqual(ResultReport.engineLabel("typhoon-turbo-mlx"), "On-device · Typhoon (typhoon-turbo-mlx)")
+        XCTAssertEqual(ResultReport.engineLabel("openspeech-int8"), "On-device · OpenSpeech (openspeech-int8)")
         for execution in [DictationExecution.onDevice("Typhoon"), .olivAPI, .groq, .unknown] {
             // Same words as the label in English, which the tests run in.
             XCTAssertEqual(execution.reportLabel, execution.label)

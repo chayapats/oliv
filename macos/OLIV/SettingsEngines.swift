@@ -65,7 +65,7 @@ struct EngineSettingsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
                         Text(engine.settingsName).font(.system(size: 13, weight: .semibold))
-                        if engine == .typhoon { SettingsBadge(text: "DEFAULT", active: true) }
+                        if engine.id == SidecarClient.defaultEngine { SettingsBadge(text: "DEFAULT", active: true) }
                     }
                     Text(engine.settingsDetail).font(.system(size: 12)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

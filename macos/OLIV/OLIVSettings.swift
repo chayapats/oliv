@@ -77,18 +77,24 @@ final class OLIVSettings: ObservableObject {
         /// under the sidecar's HF_HUB_OFFLINE default.
         let repo: String?
         var name: String { id }
-        static let typhoon = Engine(id: "typhoon-turbo-mlx", displayName: "Thai-first (default) — Typhoon Whisper Turbo MLX",
-                                    repo: RequiredModels.stt)
+        static let typhoon = Engine(id: "typhoon-turbo-mlx", displayName: "Thai-first — Typhoon Whisper Turbo MLX",
+                                    repo: RequiredModels.typhoon)
         static let pathumma = Engine(id: "pathumma-mlx", displayName: "Pathumma MLX (legacy)",
                                      repo: "kinoppy555/Pathumma-whisper-th-large-v3-mlx")
         static let mlxLarge = Engine(id: "mlx-large-v3", displayName: "English-heavy — Whisper large-v3 MLX",
                                      repo: "mlx-community/whisper-large-v3-mlx")
+        /// VISAI OpenSpeech in PyThaiNLP's int8 export, decoded by the Rust
+        /// worker on the CPU (ONNX Runtime). Not MLX: no live preview.
+        static let openSpeech = Engine(id: "openspeech-int8", displayName: "Thai-first (default) — OpenSpeech int8 (CPU)",
+                                       repo: RequiredModels.stt)
         static let groq = Engine(id: "groq-large-v3", displayName: "Groq large-v3 (cloud)", repo: nil)
         static let olivAPI = Engine(id: OLIVAPIClient.engineID, displayName: "OLIV API (remote)", repo: nil)
-        /// The always-available LOCAL engines; `typhoon-turbo-mlx` is the shipped
-        /// default (the benchmarked STT — half Pathumma's size, better on unseen jargon).
-        static let local: [Engine] = [typhoon, pathumma, mlxLarge]
-        static let all: [Engine] = [typhoon, pathumma, mlxLarge, groq, olivAPI]
+        /// The always-available LOCAL engines; `openspeech-int8` is the shipped
+        /// default (more accurate than Typhoon on public Thai sets, in less memory).
+        static let local: [Engine] = [openSpeech, typhoon, pathumma, mlxLarge]
+        /// The local engines that run on MLX in the inference helper.
+        static let mlx: [Engine] = [typhoon, pathumma, mlxLarge]
+        static let all: [Engine] = [openSpeech, typhoon, pathumma, mlxLarge, groq, olivAPI]
     }
 
     /// Local engines are always offered; remote engines require explicit opt-in
@@ -510,7 +516,7 @@ final class OLIVSettings: ObservableObject {
     private func reconcileEngineSelection() {
         let offered = availableEngines
         if !offered.contains(where: { $0.id == engineID }) {
-            engineID = Engine.typhoon.id   // reverts to the shipped default + fires onChange
+            engineID = SidecarClient.defaultEngine   // reverts to the shipped default + fires onChange
         }
     }
 

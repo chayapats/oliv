@@ -29,7 +29,7 @@ struct ModelsSettingsView: View {
             SettingsCard(title: "Core models", icon: "square.stack.3d.up", subtitle: "The default Thai–English engine and its text cleanup model.") {
                 ForEach(Array(models.repos.enumerated()), id: \.element.id) { index, info in
                     if index > 0 { Divider() }
-                    modelRow(info, name: info.repo == RequiredModels.stt ? "Typhoon Whisper Turbo" : "Gemma E2B",
+                    modelRow(info, name: info.repo == RequiredModels.stt ? "OpenSpeech" : "Gemma E2B",
                              detail: info.repo == RequiredModels.stt
                                  ? String(localized: "Thai–English speech recognition") : String(localized: "Text cleanup"))
                 }

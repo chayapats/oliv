@@ -49,7 +49,7 @@ final class LivePreviewHUDSnapshotTests: XCTestCase {
 
     private func model(phase: HUDPhase, line: LivePreviewLine) -> HUDModel {
         let model = HUDModel()
-        model.engineID = SidecarClient.defaultEngine
+        model.engineID = OLIVSettings.Engine.typhoon.id
         for i in 0..<HUDModel.barCount {
             model.push(level: Float(0.35 + 0.3 * sin(Double(i) * 0.7)))
         }

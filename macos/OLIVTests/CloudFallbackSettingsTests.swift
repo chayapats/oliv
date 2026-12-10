@@ -44,9 +44,10 @@ final class CloudFallbackSettingsTests: XCTestCase {
 
         let on = OLIVSettings.availableEngines(groqEnabled: true, groqKeyPresent: true)
         XCTAssertTrue(on.contains { $0.id == OLIVSettings.Engine.groq.id })
-        XCTAssertEqual(on.count, 4, "local trio + cloud")
+        XCTAssertEqual(on.count, 5, "four local engines + cloud")
         // The local engines are always present regardless.
-        XCTAssertEqual(off.map(\.id), [OLIVSettings.Engine.typhoon.id,
+        XCTAssertEqual(off.map(\.id), [OLIVSettings.Engine.openSpeech.id,
+                                       OLIVSettings.Engine.typhoon.id,
                                        OLIVSettings.Engine.pathumma.id,
                                        OLIVSettings.Engine.mlxLarge.id])
     }
@@ -54,7 +55,7 @@ final class CloudFallbackSettingsTests: XCTestCase {
     // Instance accessor mirrors the static helper against live state.
     func testInstanceAvailableEnginesReflectState() {
         let s = makeSettings()
-        XCTAssertEqual(s.availableEngines.count, 3, "local-only by default")
+        XCTAssertEqual(s.availableEngines.count, 4, "local-only by default")
         s.groqCloudEnabled = true
         s.groqAPIKey = "gsk_test"
         XCTAssertTrue(s.availableEngines.contains { $0.id == OLIVSettings.Engine.groq.id })
@@ -70,7 +71,7 @@ final class CloudFallbackSettingsTests: XCTestCase {
         XCTAssertEqual(s.engineID, OLIVSettings.Engine.groq.id)
 
         s.groqCloudEnabled = false
-        XCTAssertEqual(s.engineID, OLIVSettings.Engine.typhoon.id,
+        XCTAssertEqual(s.engineID, SidecarClient.defaultEngine,
                        "disabling the toggle reverts a selected cloud engine to the local default")
         XCTAssertNil(s.groqKeyForSidecar, "toggle off => no key handed to the sidecar")
     }
@@ -83,7 +84,7 @@ final class CloudFallbackSettingsTests: XCTestCase {
         s.engineID = OLIVSettings.Engine.groq.id
 
         s.groqAPIKey = ""   // cleared
-        XCTAssertEqual(s.engineID, OLIVSettings.Engine.typhoon.id)
+        XCTAssertEqual(s.engineID, SidecarClient.defaultEngine)
         XCTAssertNil(s.groqKeyForSidecar)
     }
 

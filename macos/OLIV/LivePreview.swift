@@ -29,9 +29,9 @@ enum LivePreview {
     static let maxCharacters = 72
 
     /// Allowlist: the on-device MLX engines. Anything else — Groq, the OLIV
-    /// API, an engine added later — never previews.
+    /// API, OpenSpeech, an engine added later — never previews.
     static func isEligible(engine: String) -> Bool {
-        OLIVSettings.Engine.local.contains { $0.id == engine }
+        OLIVSettings.Engine.mlx.contains { $0.id == engine }
     }
 
     /// The newest words of `text`, about `limit` characters, with "…" where

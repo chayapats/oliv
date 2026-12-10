@@ -152,10 +152,11 @@ final class LivePreviewEligibilityTests: XCTestCase {
     }
 
     func testOnlyOnDeviceEnginesPreview() {
-        for engine in OLIVSettings.Engine.local {
+        for engine in OLIVSettings.Engine.mlx {
             XCTAssertTrue(LivePreview.isEligible(engine: engine.id), engine.id)
         }
-        for engine in [SidecarClient.cloudEngine, OLIVAPIClient.engineID, "", "future-cloud"] {
+        // OpenSpeech is on the device too, but the Rust worker has no preview.
+        for engine in [SidecarClient.cloudEngine, OLIVAPIClient.engineID, OLIVSettings.Engine.openSpeech.id, "", "future-cloud"] {
             XCTAssertFalse(LivePreview.isEligible(engine: engine), engine)
         }
     }
@@ -435,7 +436,7 @@ private final class Recorder<T>: @unchecked Sendable {
 
 @MainActor
 final class LivePreviewControllerTests: XCTestCase {
-    private func makeController(engine: String = SidecarClient.defaultEngine,
+    private func makeController(engine: String = OLIVSettings.Engine.typhoon.id,
                                 pasted: @escaping (String?) -> Void) -> (DictationController, AppState, NSPasteboard) {
         let worker = CaptureWorker(start: { _, _ in }, stop: {
             CapturedAudio(samples: [Float](repeating: 0.1, count: 32_000), stats: nil)
@@ -514,8 +515,8 @@ final class LivePreviewControllerTests: XCTestCase {
 
     func testCloudEnginesAndTheOffSwitchNeverPreview() async {
         for (engine, enabled, hud) in [(OLIVAPIClient.engineID, true, true), (SidecarClient.cloudEngine, true, true),
-                                       (SidecarClient.defaultEngine, false, true),
-                                       (SidecarClient.defaultEngine, true, false)] {
+                                       (OLIVSettings.Engine.typhoon.id, false, true),
+                                       (OLIVSettings.Engine.typhoon.id, true, false)] {
             let (controller, _, pasteboard) = makeController(engine: engine) { _ in }
             controller.livePreview = enabled
             controller.showHUD = hud
@@ -561,14 +562,16 @@ final class LivePreviewSidecarTests: XCTestCase {
         let helper = dir.appendingPathComponent("helper.sh")
         try Self.slowHelper.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-        let client = SidecarClient(command: [sidecar], environment: ["OLIV_INFERENCE_EXECUTABLE": helper.path])
+        // The fake helper stands in for the MLX inference helper: an MLX engine.
+        let client = SidecarClient(command: [sidecar], environment: ["OLIV_INFERENCE_EXECUTABLE": helper.path],
+                                   engine: OLIVSettings.Engine.typhoon.id)
         defer { client.close() }
         let speech = (0..<16_000).map { $0 % 2 == 0 ? Float(0.1) : -0.1 }
 
         let previewed = expectation(description: "preview returned")
         var preview: LivePreviewResult?
         DispatchQueue.global().async {
-            preview = try? client.preview(samples: speech, engine: SidecarClient.defaultEngine, seq: 41)
+            preview = try? client.preview(samples: speech, engine: OLIVSettings.Engine.typhoon.id, seq: 41)
             previewed.fulfill()
         }
         let marker = dir.appendingPathComponent("decoding")

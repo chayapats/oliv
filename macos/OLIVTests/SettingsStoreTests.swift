@@ -21,7 +21,7 @@ final class SettingsStoreTests: XCTestCase {
     }
 
     // Defaults: right_option / no secondary / SidecarClient.defaultEngine
-    // (typhoon-turbo-mlx) / cleanup on / no verbatim apps.
+    // (openspeech-int8) / cleanup on / no verbatim apps.
     func testDefaults() {
         let s = OLIVSettings(defaults: defaults, keychain: InMemoryKeychain())
         XCTAssertEqual(s.hotkeyID, "right_option")
@@ -35,6 +35,7 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertTrue(s.undoHotkeyChord?.displayName.contains("Shift") == true)
         XCTAssertTrue(s.undoHotkeyChord?.displayName.contains("Z") == true)
         XCTAssertEqual(s.engineID, SidecarClient.defaultEngine)
+        XCTAssertEqual(s.engineID, OLIVSettings.Engine.openSpeech.id)
         XCTAssertTrue(s.cleanupEnabled)
         XCTAssertEqual(s.cleanupMemoryMode, .memorySaver)
         XCTAssertTrue(s.verbatimApps.isEmpty)
@@ -124,14 +125,16 @@ final class SettingsStoreTests: XCTestCase {
             XCTAssertNotNil(engine.repo, "\(engine.id) must declare its weights repo")
         }
         XCTAssertNil(OLIVSettings.Engine.groq.repo, "cloud engine needs no local weights")
-        XCTAssertEqual(OLIVSettings.Engine.typhoon.repo, RequiredModels.stt)
+        let defaultEngine = OLIVSettings.Engine.all.first { $0.id == SidecarClient.defaultEngine }
+        XCTAssertEqual(defaultEngine?.repo, RequiredModels.stt)
+        XCTAssertEqual(OLIVSettings.Engine.typhoon.repo, RequiredModels.typhoon)
     }
 
     // The picker's download prompt decision: nil when the engine is ready, is
     // cloud, or is unknown; the missing repo id when local weights are absent.
     // `isPresent` is injected so this unit-tests without touching disk.
     func testMissingRepoForEngine() {
-        let onlyTyphoonPresent: (String) -> Bool = { $0 == RequiredModels.stt }
+        let onlyTyphoonPresent: (String) -> Bool = { $0 == RequiredModels.typhoon }
         XCTAssertNil(OLIVSettings.missingRepo(
             for: "typhoon-turbo-mlx", isPresent: onlyTyphoonPresent))
         XCTAssertEqual(OLIVSettings.missingRepo(
@@ -140,6 +143,9 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(OLIVSettings.missingRepo(
             for: "mlx-large-v3", isPresent: onlyTyphoonPresent),
             "mlx-community/whisper-large-v3-mlx")
+        XCTAssertEqual(OLIVSettings.missingRepo(
+            for: "openspeech-int8", isPresent: onlyTyphoonPresent),
+            "pythainlp/pythaiasr-visai-openspeech-offline-flash-preview-onnx")
         XCTAssertNil(OLIVSettings.missingRepo(
             for: "groq-large-v3", isPresent: onlyTyphoonPresent))
         XCTAssertNil(OLIVSettings.missingRepo(
