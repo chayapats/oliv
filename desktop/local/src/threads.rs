@@ -37,11 +37,29 @@ fn automatic(cores: Option<(usize, usize)>, logical: usize) -> usize {
     n.clamp(1, MOST)
 }
 
+/// `RelationProcessorCore`, and where a core record keeps its efficiency
+/// class: after the 8-byte record header and the one-byte flags.
+const CORE: u32 = 0;
+const CLASS_AT: usize = 9;
+
+#[cfg(windows)]
+const _: () = {
+    use std::mem::offset_of;
+    use windows_sys::Win32::System::SystemInformation::{
+        PROCESSOR_RELATIONSHIP, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    assert!(RelationProcessorCore as u32 == CORE);
+    assert!(
+        offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Anonymous)
+            + offset_of!(PROCESSOR_RELATIONSHIP, EfficiencyClass)
+            == CLASS_AT
+    );
+};
+
 #[cfg(windows)]
 fn cores() -> Option<(usize, usize)> {
     use windows_sys::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, RelationProcessorCore,
-        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
     let mut bytes: u32 = 0;
     // SAFETY: a null buffer with length 0 only reports the size needed.
@@ -64,29 +82,35 @@ fn cores() -> Option<(usize, usize)> {
     if ok == 0 {
         return None;
     }
+    let records: Vec<u8> = buffer
+        .iter()
+        .flat_map(|word| word.to_ne_bytes())
+        .take(bytes as usize)
+        .collect();
+    count(&core_classes(&records))
+}
+
+/// The efficiency class of every core in what Windows wrote for
+/// `GetLogicalProcessorInformationEx`. Each record says how long it is, and a
+/// core's record is shorter than the declared structure (whose union also
+/// holds the longer group record), so the walk goes by each record's own size.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn core_classes(mut records: &[u8]) -> Vec<u8> {
+    let word = |at: usize, from: &[u8]| {
+        u32::from_ne_bytes([from[at], from[at + 1], from[at + 2], from[at + 3]])
+    };
     let mut classes = Vec::new();
-    let mut offset = 0usize;
-    let header = std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
-    while offset + header <= bytes as usize {
-        // SAFETY: `offset` is inside the filled part of the buffer and every
-        // record starts with this structure; records are 8-byte aligned.
-        let record = unsafe {
-            &*buffer
-                .as_ptr()
-                .cast::<u8>()
-                .add(offset)
-                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()
-        };
-        if record.Size == 0 {
+    while records.len() > CLASS_AT {
+        let size = word(4, records) as usize;
+        if size <= CLASS_AT || size > records.len() {
             break;
         }
-        if record.Relationship == RelationProcessorCore {
-            // SAFETY: a core record's union holds a PROCESSOR_RELATIONSHIP.
-            classes.push(unsafe { record.Anonymous.Processor.EfficiencyClass });
+        if word(0, records) == CORE {
+            classes.push(records[CLASS_AT]);
         }
-        offset += record.Size as usize;
+        records = &records[size..];
     }
-    count(&classes)
+    classes
 }
 
 #[cfg(target_os = "linux")]
@@ -158,12 +182,43 @@ mod tests {
         assert_eq!(count(&[]), None);
     }
 
+    fn record(relationship: u32, class: u8, size: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; size];
+        bytes[..4].copy_from_slice(&relationship.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&(size as u32).to_ne_bytes());
+        bytes[CLASS_AT] = class;
+        bytes
+    }
+
+    #[test]
+    fn every_core_record_is_counted() {
+        // What a PC with 2 cores and 4 threads reports: two records of 48
+        // bytes. Reading them as the full 80-byte structure lost the last one.
+        let two = [record(CORE, 0, 48), record(CORE, 0, 48)].concat();
+        assert_eq!(core_classes(&two), [0, 0]);
+        assert_eq!(automatic(count(&core_classes(&two)), 4), 2);
+        // Other kinds of record and longer core records are stepped over by size.
+        let mixed = [record(CORE, 1, 48), record(3, 7, 80), record(CORE, 0, 64)].concat();
+        assert_eq!(core_classes(&mixed), [1, 0]);
+        // A record cut short, or one that claims no length, ends the walk.
+        assert_eq!(core_classes(&two[..60]), [0]);
+        assert_eq!(core_classes(&two[..CLASS_AT]), [0u8; 0]);
+        let mut endless = two.clone();
+        endless[4..8].copy_from_slice(&0u32.to_ne_bytes());
+        assert_eq!(core_classes(&endless), [0u8; 0]);
+        assert_eq!(core_classes(&[]), [0u8; 0]);
+    }
+
     #[test]
     fn this_computer_gets_at_least_one_thread() {
         let n = automatic(cores(), logical());
         assert!((1..=MOST).contains(&n), "{n}");
         if let Some((fast, all)) = cores() {
             assert!(fast >= 1 && fast <= all);
+            // A core carries at most two hardware threads on the processors
+            // Windows runs on, so no core may go missing from the count.
+            #[cfg(windows)]
+            assert!(all * 2 >= logical(), "{all} cores, {} logical", logical());
         }
         assert!(choose(3) >= 1);
     }
