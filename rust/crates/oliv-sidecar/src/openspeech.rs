@@ -59,6 +59,7 @@ fn dylib() -> Result<PathBuf, String> {
 }
 
 unsafe extern "C" {
+    fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
     fn sysctlbyname(
         name: *const c_char,
         old: *mut c_void,
@@ -108,6 +109,50 @@ fn with_engine<T>(
         *loaded = Some(oliv_openspeech::Engine::load(&dir, &tokenizer, threads())?);
     }
     f(loaded.as_mut().unwrap())
+}
+
+#[repr(C)]
+struct Timespec {
+    seconds: i64,
+    nanoseconds: i64,
+}
+
+/// CPU time this process has used, all threads (ONNX Runtime's pool too).
+pub fn cpu_seconds() -> f64 {
+    const CLOCK_PROCESS_CPUTIME_ID: c_int = 12;
+    let mut time = Timespec {
+        seconds: 0,
+        nanoseconds: 0,
+    };
+    // SAFETY: fills one timespec.
+    if unsafe { clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &raw mut time) } != 0 {
+        return 0.0;
+    }
+    time.seconds as f64 + time.nanoseconds as f64 / 1e9
+}
+
+/// A live preview's outcome.
+pub enum Preview {
+    /// The model is not loaded; a preview never loads it.
+    NotLoaded,
+    /// `stop` said so before the decode ended.
+    Stopped,
+    Text(String),
+}
+
+/// The newest audio to text for the live preview, with the model the final
+/// pass uses (same windows and options), given up when `stop` says so.
+pub fn preview(samples: &[f32], stop: &dyn Fn() -> bool) -> Result<Preview, String> {
+    let mut loaded = LOADED.lock().map_err(|_| "OpenSpeech state unavailable")?;
+    let Some(engine) = loaded.as_mut() else {
+        return Ok(Preview::NotLoaded);
+    };
+    Ok(
+        match engine.transcribe_until(samples, &Default::default(), stop)? {
+            Some(transcript) => Preview::Text(transcript.text.trim().to_string()),
+            None => Preview::Stopped,
+        },
+    )
 }
 
 /// Load the model now (the app's warm-up), so the first dictation does not.

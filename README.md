@@ -52,7 +52,7 @@ Then you fix every word by hand. OLIV turns those words back into English, leave
 > **0.2.3 isn't released yet.** The download above is 0.2.2. Everything marked *new in 0.2.3* is on `main` and arrives with the next release; until then you can [build it from source](#build-from-source).
 
 - **[Voice editing](#voice-editing).** *Command mode* rewrites the text you select from a spoken instruction. *Speak Thai, type English* translates your dictation. Both are off by default.
-- **[See your words as you speak](#see-your-words-as-you-speak).** While you hold the key, the pill shows what OLIV has heard so far. On by default with Typhoon, Pathumma and Whisper (OpenSpeech has no preview); the text OLIV types still comes from the full pass after you let go.
+- **[See your words as you speak](#see-your-words-as-you-speak).** While you hold the key, the pill shows what OLIV has heard so far. On by default; the text OLIV types still comes from the full pass after you let go.
 - **[Names on screen](#names-on-screen).** Optional: OLIV reads the window you're dictating into and spells the names it shows, for that one dictation. That text never leaves your Mac.
 - **[Report a wrong result](#recent-dictations-and-wrong-result-reports).** Preview a report, edit it, then open it as a GitHub issue. OLIV sends nothing itself.
 - **[Thai interface](#thai-interface)** on Macs set to Thai.
@@ -106,10 +106,10 @@ The [interactive benchmark](https://chayapats.github.io/oliv/) has failures, pla
 | Feature | What it does |
 |---|---|
 | **Push-to-talk** | A primary and an optional secondary shortcut: presets or any key you record. A separate shortcut (Control-Shift-Z by default) undoes the last paste. |
-| **Speech engines** | OpenSpeech (default, Thai + English on the CPU in less memory, no live preview), Typhoon Whisper Turbo (Thai + English, with live preview), Pathumma, or Whisper large-v3 for mostly-English dictation. Each downloads in Settings with a progress bar. |
+| **Speech engines** | OpenSpeech (default, Thai + English on the CPU in less memory), Typhoon Whisper Turbo (Thai + English on the GPU), Pathumma, or Whisper large-v3 for mostly-English dictation. Each downloads in Settings with a progress bar. |
 | **Text cleanup** | Restores English words, removes fillers (อืม, เอ่อ, um), and formats Thai: `สี่สิบห้า` → `45`, `สองจุดสี่จุดหนึ่ง` → `2.4.1`, `มากมาก` → `มากๆ`. Spoken commands such as "ขึ้นบรรทัดใหม่" or "new paragraph" are off by default. |
 | **Dictionary** | Your names, acronyms and jargon guide recognition. Add a correction to turn what you say into exact text ("อีเมลของผม" → `me@example.com`). Thai entries also fix near-miss spellings (บางแคร์ → บางแค). Star, search, switch entries on and off, and import or export CSV. With the OLIV API it syncs to your other devices. |
-| **Live preview** | [Your words in the pill while you hold the key](#see-your-words-as-you-speak). On by default with Typhoon, Pathumma and Whisper; OpenSpeech has none. |
+| **Live preview** | [Your words in the pill while you hold the key](#see-your-words-as-you-speak). On by default, on-device engines only. |
 | **Names on screen** | [Spell the names shown in the window you're dictating into](#names-on-screen). Off by default. |
 | **Voice editing** | [Command mode and Speak Thai, type English](#voice-editing). Off by default. |
 | **Verbatim apps** | Paste the raw transcript, without cleanup, in apps you choose. |
@@ -130,8 +130,8 @@ All settings live in the menu bar: click the OLIV icon, then **Settings…**.
 While you hold the key, the pill grows and shows the newest words OLIV has heard, updated a few times a second, so you know early if it misheard. Words that two previews in a row agree on turn solid; the newest guess is dimmer and can still change. A preview is a quick on-device pass over what you've said so far. English terms, your Dictionary words and numbers already look the way they'll be typed, but the cleanup model waits until you let go, so a rarer English word can still show in Thai script. When you let go, the full pass runs as before, and only its result is pasted. Previews are never pasted, saved or logged.
 
 - On by default. Turn it off with **Settings ▸ General ▸ Show words as you speak** (it needs **Show recording indicator**).
-- Typhoon, Pathumma and Whisper only. With OpenSpeech, Groq or the OLIV API, nothing is previewed and no extra audio is sent.
-- One preview at a time, starting after about half a second of speech, then as often as every 0.3 seconds on a fast Mac. A slower Mac spaces them out, and if previews can't keep up, OLIV turns them off until it restarts.
+- On-device engines only. With Groq or the OLIV API, nothing is previewed and no extra audio is sent.
+- One preview at a time, starting after about half a second of speech, then as often as every 0.3 seconds on a fast Mac (0.6 seconds with OpenSpeech, which previews on the CPU). A slower Mac spaces them out, and if previews can't keep up, OLIV turns them off until it restarts.
 - Letting go cancels the preview in progress and the full pass starts right away. The text OLIV types is the same, and arrives as fast, as with previews off.
 
 The text in the GIF is what OLIV showed for public benchmark clip mx08 on an M4 Pro: each preview from when it appeared, then the final pass.
@@ -299,7 +299,7 @@ What leaves your Mac depends on the engine you choose:
 | **OLIV API** | Your recordings and your Dictionary | Your server, and whatever terminates TLS in front of it |
 | **Groq** | Your recordings and your Dictionary words, as recognition hints | Groq |
 | **Voice editing** | Nothing: selected text is edited and translated on the Mac | – |
-| **Live preview** | Nothing: previews run only with the on-device MLX engines | – |
+| **Live preview** | Nothing: previews run only with on-device engines | – |
 | **Names on screen** (opt-in) | Nothing: the window's text is read on the Mac for one dictation, then dropped | – |
 
 - Cloud engines are off until you add a key and select one.

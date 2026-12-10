@@ -7,6 +7,10 @@
 // pasted, logged or kept: the final pass after release is exactly the one that
 // ran before this feature, and it is what gets pasted.
 //
+// OpenSpeech previews in the Rust worker on the CPU (every performance core
+// while one runs), so it is paced more gently than the GPU engines
+// (`Policy.onCPU`).
+//
 // Cost control, in order of importance:
 //   • the final pass never waits behind a preview: release cancels the one in
 //     flight out of band, and the model helper stops it between tokens;
@@ -28,10 +32,16 @@ enum LivePreview {
     /// About two lines of the expanded pill.
     static let maxCharacters = 72
 
-    /// Allowlist: the on-device MLX engines. Anything else — Groq, the OLIV
-    /// API, OpenSpeech, an engine added later — never previews.
+    /// Allowlist: the on-device engines (MLX and OpenSpeech). Anything else —
+    /// Groq, the OLIV API, an engine added later — never previews.
     static func isEligible(engine: String) -> Bool {
-        OLIVSettings.Engine.mlx.contains { $0.id == engine }
+        engine == OLIVSettings.Engine.openSpeech.id || OLIVSettings.Engine.mlx.contains { $0.id == engine }
+    }
+
+    /// How previews with `engine` are paced: OpenSpeech on the CPU, the rest
+    /// on the GPU.
+    static func policy(engine: String) -> LivePreviewGovernor.Policy {
+        engine == OLIVSettings.Engine.openSpeech.id ? .onCPU : .init()
     }
 
     /// The newest words of `text`, about `limit` characters, with "…" where
@@ -238,6 +248,14 @@ struct LivePreviewGovernor: Equatable {
         /// audio), for the harness's before/after comparison.
         static let beforeShortEncode = Policy(minInterval: 1.0, maxInterval: 3.0, maxBusyFraction: 0.3,
                                               minAudio: 1.0, minNewAudio: 0.5, afterSilence: nil)
+
+        /// OpenSpeech: previews run on the CPU, every performance core while
+        /// one runs. Measured 2026-12-10 on an M4 Pro (9 public clips, about
+        /// 0.12 s per preview): at the GPU engines' pace previews took 1.6
+        /// cores while the key was held; at this one, 0.8 cores, with the first
+        /// words as early (0.21 s after speech starts), the text about 0.66 s
+        /// apart, and release → text unchanged. A preview over 0.45 s is slow.
+        static let onCPU = Policy(minInterval: 0.6, maxBusyFraction: 0.3)
     }
 
     enum Decision: Equatable { case start, wait, busy, off }

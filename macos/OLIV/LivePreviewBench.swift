@@ -8,13 +8,18 @@
 //   OLIV --live-preview-bench --manifest m.jsonl --audio-root dir
 //        [--offset 0] [--stride 1] [--limit 0] [--engine typhoon-turbo-mlx]
 //        [--gap 1.0] [--keep-on] [--aa] [--legacy] [--score-dir DIR] [--out results.json]
+//        [--min-interval S] [--max-busy F]
 //
 // Prints aggregates only. --out gets per-clip numbers (ids, timings, whether
 // the two finals were byte-identical) — never transcripts. --keep-on stops the
 // governor from turning previews off, to measure their raw cost. --aa runs
 // both arms with previews off: the noise floor of the comparison itself.
 // --legacy previews as before #46 (full 30 s encode, raw text, 1–3 s apart),
-// for before/after numbers from one build. --score-dir writes the last preview
+// for before/after numbers from one build. Previews are paced as the app paces
+// them for the engine (OpenSpeech: `Policy.onCPU`); --min-interval / --max-busy
+// change the fastest cadence and busy share, to try other pacing. The CPU
+// time previews took is summed when the worker reports it (OpenSpeech: the
+// whole process, every thread). --score-dir writes the last preview
 // shown before each release next to that clip's final, as `oliv-dev score` /
 // `semantic` input (transcripts: keep it private and local).
 // Exits 1 when a clip failed or a clip's two finals differ.
@@ -40,6 +45,8 @@ enum LivePreviewBench {
         var final: String
         var stats: LivePreviewSession.Stats?
         var load: Double
+        /// CPU seconds the worker reported for this hold's previews.
+        var previewCPU: Double = 0
         /// The last preview shown before release (never printed).
         var lastShown: String?
     }
@@ -145,10 +152,13 @@ enum LivePreviewBench {
         let gap = Double(value("--gap") ?? "") ?? 1.0
         let control = args.contains("--aa")
         var mode = args.contains("--legacy") ? Mode.legacy : Mode.current
+        if !args.contains("--legacy") { mode.policy = LivePreview.policy(engine: engine) }
         if args.contains("--keep-on") {
             mode.policy.slowLimit = .max
             mode.policy.releaseWaitLimit = .max
         }
+        if let seconds = Double(value("--min-interval") ?? "") { mode.policy.minInterval = seconds }
+        if let share = Double(value("--max-busy") ?? "") { mode.policy.maxBusyFraction = share }
         let policy = mode.policy
 
         let clips: [Clip]
@@ -182,6 +192,7 @@ enum LivePreviewBench {
         var finalSTT: [Double] = [], skipped: [String: Int] = [:], realTimeFactors: [Double] = []
         var firstWord: [Double] = [], cadence: [Double] = [], noneShown = 0
         var releaseJump: [(id: String, final: String, preview: String)] = []
+        var previewCPU = 0.0, heldSeconds = 0.0
         var outcome = Outcome()
         for (index, clip) in clips.enumerated() {
             do {
@@ -202,6 +213,8 @@ enum LivePreviewBench {
                 let stats = b.stats ?? LivePreviewSession.Stats()
                 started += stats.started; shown += stats.shown; skippedBusy += stats.skippedBusy
                 previewSeconds += stats.previewSeconds
+                previewCPU += b.previewCPU
+                heldSeconds += clip.seconds
                 realTimeFactors += zip(stats.previewSeconds, stats.previewAudioSeconds).map { $0 / $1 }
                 finalSTT.append(a.sttSeconds)
                 skipped.merge(stats.skipped, uniquingKeysWith: +)
@@ -225,7 +238,7 @@ enum LivePreviewBench {
                              "load_off": a.load, "load_on": b.load,
                              "speech_onset": onset as Any? ?? NSNull(),
                              "first_word": clipFirstWord as Any? ?? NSNull(), "shown_at": stats.shownAt,
-                             "preview_seconds": stats.previewSeconds])
+                             "preview_seconds": stats.previewSeconds, "preview_cpu": b.previewCPU])
                 print(String(format: "  %3d/%d  off %4.0f ms  on %4.0f ms  previews %d%@%@",
                              index + 1, clips.count, a.latency * 1000, b.latency * 1000, stats.started,
                              stats.inFlightAtStop ? "  in flight at release" : "",
@@ -255,6 +268,8 @@ enum LivePreviewBench {
             "load1": stats(loads), "previews_still_on": pacer.isEnabled, "final_interval": pacer.interval,
             "first_word": stats(firstWord), "cadence": stats(cadence), "holds_without_preview": noneShown,
             "failed_clips": outcome.failedClips, "differing_finals": outcome.differingFinals,
+            "preview_cpu_seconds": previewCPU, "held_seconds": heldSeconds,
+            "min_interval": policy.minInterval, "max_busy": policy.maxBusyFraction,
         ]
         print("\n  clips: \(off.count)")
         print("  release → text, previews off: \(ms(off))")
@@ -264,6 +279,11 @@ enum LivePreviewBench {
         print("  previews: \(started) started, \(shown) shown, \(skippedBusy) ticks skipped while one ran; "
             + "each \(ms(previewSeconds)); without text: \(skipped.sorted { $0.key < $1.key })")
         print("  the final pass's own STT (previews off): \(ms(finalSTT))")
+        if previewCPU > 0, heldSeconds > 0 {
+            print(String(format: "  preview CPU (worker, all threads): %.1f s over %.1f s held = %.2f cores while held",
+                         previewCPU, heldSeconds, previewCPU / heldSeconds))
+        }
+        print(String(format: "  pacing: fastest %.2f s apart, busy share %.2f", policy.minInterval, policy.maxBusyFraction))
         print(String(format: "  preview real-time factor (seconds per second of audio window): median %.2f, p90 %.2f",
                      percentile(realTimeFactors, 0.5), percentile(realTimeFactors, 0.9)))
         if !control {
@@ -311,12 +331,15 @@ enum LivePreviewBench {
         let hold = SimulatedHold(samples: clip.samples)
         var session: LivePreviewSession?
         let shown = LastShown()
+        let cpu = CPUTally()
         if previews {
             session = LivePreviewSession(pacer: pacer, hooks: .init(
                 latestSamples: { hold.copyLatest(into: &$0) },
                 transcribe: { samples, seq in
-                    try client.preview(samples: samples, engine: engine, seq: seq, cleanup: mode.cleanup,
-                                       extra: mode.extra)
+                    let result = try client.preview(samples: samples, engine: engine, seq: seq,
+                                                    cleanup: mode.cleanup, extra: mode.extra)
+                    cpu.add(result.timings["cpu"] ?? 0)
+                    return result
                 },
                 cancel: { client.cancelPreviews(through: $0) },
                 show: { _, line in shown.set(line.text) }), tick: mode.tick)
@@ -332,7 +355,14 @@ enum LivePreviewBench {
         // Let a cancelled preview's bookkeeping land before reading the stats.
         if let session { waitForQuiet(session) }
         return Run(latency: latency, sttSeconds: result.tSTT, final: result.textToPaste,
-                   stats: session?.currentStats, load: load, lastShown: shown.text)
+                   stats: session?.currentStats, load: load, previewCPU: cpu.total, lastShown: shown.text)
+    }
+
+    private final class CPUTally: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sum = 0.0
+        func add(_ seconds: Double) { lock.lock(); sum += seconds; lock.unlock() }
+        var total: Double { lock.lock(); defer { lock.unlock() }; return sum }
     }
 
     private final class LastShown: @unchecked Sendable {

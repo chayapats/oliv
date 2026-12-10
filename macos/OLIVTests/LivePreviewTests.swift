@@ -152,13 +152,44 @@ final class LivePreviewEligibilityTests: XCTestCase {
     }
 
     func testOnlyOnDeviceEnginesPreview() {
-        for engine in OLIVSettings.Engine.mlx {
+        for engine in OLIVSettings.Engine.mlx + [OLIVSettings.Engine.openSpeech] {
             XCTAssertTrue(LivePreview.isEligible(engine: engine.id), engine.id)
         }
-        // OpenSpeech is on the device too, but the Rust worker has no preview.
-        for engine in [SidecarClient.cloudEngine, OLIVAPIClient.engineID, OLIVSettings.Engine.openSpeech.id, "", "future-cloud"] {
+        for engine in [SidecarClient.cloudEngine, OLIVAPIClient.engineID, "", "future-cloud"] {
             XCTAssertFalse(LivePreview.isEligible(engine: engine), engine)
         }
+    }
+
+    func testOpenSpeechPreviewsArePacedForTheCPU() {
+        XCTAssertEqual(LivePreview.policy(engine: OLIVSettings.Engine.openSpeech.id), .onCPU)
+        for engine in OLIVSettings.Engine.mlx {
+            XCTAssertEqual(LivePreview.policy(engine: engine.id), LivePreviewGovernor.Policy(), engine.id)
+        }
+        // A 0.12 s preview, as on an M4 Pro: 0.6 s apart, not the GPU engines' 0.3 s.
+        var cpu = LivePreviewGovernor(policy: .onCPU)
+        cpu.record(seconds: 0.12)
+        XCTAssertEqual(cpu.interval, 0.6, accuracy: 1e-9)
+        var gpu = LivePreviewGovernor()
+        gpu.record(seconds: 0.12)
+        XCTAssertEqual(gpu.interval, 0.3, accuracy: 1e-9)
+        // Twice as slow: 0.24 s / 0.3 of the time = 0.8 s apart.
+        cpu.record(seconds: 0.24)
+        XCTAssertEqual(cpu.interval, 0.8, accuracy: 1e-9)
+    }
+
+    @MainActor
+    func testEachEngineFamilyHasItsPacerAndOneNumbering() {
+        let controller = DictationController(appState: AppState())
+        let openSpeech = controller.previewPacer(engine: OLIVSettings.Engine.openSpeech.id)
+        let typhoon = controller.previewPacer(engine: OLIVSettings.Engine.typhoon.id)
+        XCTAssertTrue(openSpeech === controller.cpuPreviewPacer)
+        XCTAssertTrue(typhoon === controller.previewPacer)
+        XCTAssertEqual(openSpeech.interval, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(typhoon.interval, 0.3, accuracy: 1e-9)
+        // The sidecar skips every preview at or below the highest cancelled.
+        let a = typhoon.nextSeq(), b = openSpeech.nextSeq(), c = typhoon.nextSeq()
+        XCTAssertLessThan(a, b)
+        XCTAssertLessThan(b, c)
     }
 }
 

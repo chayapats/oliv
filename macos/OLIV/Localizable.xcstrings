@@ -2735,12 +2735,12 @@
         }
       }
     },
-    "Preview your words in the recording indicator while you hold the key. The text OLIV types still comes from the full pass after you let go. Typhoon, Pathumma and Whisper only: OpenSpeech has no preview." : {
+    "Preview your words in the recording indicator while you hold the key. The text OLIV types still comes from the full pass after you let go. On-device engines only." : {
       "localizations" : {
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ระหว่างกดปุ่มค้างไว้ คำที่คุณพูดจะขึ้นให้เห็นบนป้ายสถานะ ข้อความที่ OLIV พิมพ์จริงยังมาจากการถอดเสียงเต็มหลังปล่อยปุ่ม ใช้ได้เฉพาะ Typhoon, Pathumma และ Whisper เพราะ OpenSpeech ไม่มีพรีวิว"
+            "value" : "ระหว่างกดปุ่มค้างไว้ คำที่คุณพูดจะขึ้นให้เห็นบนป้ายสถานะ ข้อความที่ OLIV พิมพ์จริงยังมาจากการถอดเสียงเต็มหลังปล่อยปุ่ม ใช้ได้เฉพาะเอนจินในเครื่อง"
           }
         }
       }

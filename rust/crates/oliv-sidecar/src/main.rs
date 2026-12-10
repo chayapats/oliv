@@ -522,7 +522,12 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
 
 /// On-device engines that may preview while the key is held. Groq and the OLIV
 /// API never do: a preview must not upload audio.
-const PREVIEW_ENGINES: [&str; 3] = ["typhoon-turbo-mlx", "pathumma-mlx", "mlx-large-v3"];
+const PREVIEW_ENGINES: [&str; 4] = [
+    "typhoon-turbo-mlx",
+    "pathumma-mlx",
+    "mlx-large-v3",
+    openspeech::ENGINE,
+];
 /// One Whisper window: a preview transcribes only the newest audio.
 const PREVIEW_MAX_SAMPLES: usize = audio::RATE * 30;
 
@@ -575,15 +580,29 @@ fn preview(request: &Value, engine: &str, inference: &Inference) -> Result<Value
     if audio::is_silent(&samples) {
         return Ok(skipped("silent", 0.0));
     }
-    let mut stt =
-        json!({"cmd":"stt","engine":engine,"pcm_b64":request["pcm_b64"],"preview_seq":seq});
-    for field in ["preview_floor", "preview_tail"] {
-        if let Some(value) = request.get(field).filter(|v| v.is_number()) {
-            stt[field] = value.clone();
-        }
-    }
     let start = Instant::now();
-    let reply = inference.request(stt, Duration::from_secs(30), &request["id"])?;
+    let reply = if engine == openspeech::ENGINE {
+        // In this process, on the CPU: `cancel_preview` stops it between
+        // tokens through the same numbers the model helper reads.
+        let cpu = openspeech::cpu_seconds();
+        let outcome = openspeech::preview(&samples, &|| inference.preview_cancelled(seq))?;
+        let timings = json!({"decode":start.elapsed().as_secs_f64(),
+            "cpu":openspeech::cpu_seconds() - cpu});
+        match outcome {
+            openspeech::Preview::NotLoaded => json!({"skipped":"notLoaded","timings":timings}),
+            openspeech::Preview::Stopped => json!({"skipped":"cancelled","timings":timings}),
+            openspeech::Preview::Text(text) => json!({"text":text,"timings":timings}),
+        }
+    } else {
+        let mut stt =
+            json!({"cmd":"stt","engine":engine,"pcm_b64":request["pcm_b64"],"preview_seq":seq});
+        for field in ["preview_floor", "preview_tail"] {
+            if let Some(value) = request.get(field).filter(|v| v.is_number()) {
+                stt[field] = value.clone();
+            }
+        }
+        inference.request(stt, Duration::from_secs(30), &request["id"])?
+    };
     let t_stt = start.elapsed().as_secs_f64();
     // Timings only: how long each stage took, never any text.
     let finish = |mut value: Value| {
@@ -943,6 +962,17 @@ mod tests {
         assert_eq!(cancelled["text"], "");
         // Not cancelled, so it reaches the (unconfigured) helper and fails.
         assert!(handle(&request(json!(4), &speech), &inference).is_err());
+    }
+
+    #[test]
+    fn an_openspeech_preview_never_loads_the_model() {
+        let inference = Inference::default();
+        let speech: Vec<f32> = (0..32_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+        let request = json!({"cmd":"preview","engine":openspeech::ENGINE,"preview_seq":1,
+            "pcm_b64":pcm_b64(&speech)});
+        let reply = handle(&request, &inference).unwrap();
+        assert_eq!(reply["skipped"], "notLoaded");
+        assert_eq!(reply["text"], "");
     }
 
     #[test]

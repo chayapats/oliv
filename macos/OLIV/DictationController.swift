@@ -161,8 +161,17 @@ final class DictationController {
     /// Live preview (#26, Settings › General): the words so far in the HUD while
     /// the key is held. Read at each press; on-device engines only. Never pasted.
     var livePreview: Bool = false
-    /// Paces previews to this Mac for the whole app run (see LivePreview.swift).
-    let previewPacer = LivePreviewPacer()
+    /// Paces previews to this Mac for the whole app run (see LivePreview.swift):
+    /// one pacer for the GPU engines, one for OpenSpeech on the CPU. They share
+    /// one numbering, since the sidecar skips every preview at or below the
+    /// highest it was told to cancel.
+    let previewPacer: LivePreviewPacer
+    let cpuPreviewPacer: LivePreviewPacer
+
+    /// The pacer for previews with `engine`.
+    func previewPacer(engine: String) -> LivePreviewPacer {
+        engine == OLIVSettings.Engine.openSpeech.id ? cpuPreviewPacer : previewPacer
+    }
     private var previewSession: LivePreviewSession?
     /// Test seams: how a preview is transcribed and cancelled (default: the
     /// sidecar), and what the HUD was shown.
@@ -216,6 +225,9 @@ final class DictationController {
         self.audio = audio
         self.captureWorker = captureWorker ?? CaptureWorker(audio: audio)
         self.injector = injector
+        let previews = LivePreviewSequence()
+        previewPacer = LivePreviewPacer(sequence: previews)
+        cpuPreviewPacer = LivePreviewPacer(policy: .onCPU, sequence: previews)
 
         // W4-T2: stream the tap's live input levels into the HUD waveform.
         // AudioCapture delivers on the main queue (throttled ~24 Hz); forward it
@@ -964,9 +976,10 @@ final class DictationController {
     // MARK: Live preview (#26)
 
     private func startPreview() {
-        guard livePreview, showHUD, previewSession == nil, previewPacer.isEnabled else { return }
+        guard livePreview, showHUD, previewSession == nil else { return }
         let engine = recordingEngine ?? sttEngine
-        guard LivePreview.isEligible(engine: engine) else { return }
+        let pacer = previewPacer(engine: engine)
+        guard LivePreview.isEligible(engine: engine), pacer.isEnabled else { return }
         let sidecar = self.sidecar
         let transcribe: (([Float], String, Int) throws -> LivePreviewResult)?
         if let previewTranscriber {
@@ -982,7 +995,7 @@ final class DictationController {
         guard let transcribe else { return }
         let cancel: (Int) -> Void = previewCanceller ?? { sidecar?.cancelPreviews(through: $0) }
         let worker = captureWorker
-        let session = LivePreviewSession(pacer: previewPacer, hooks: .init(
+        let session = LivePreviewSession(pacer: pacer, hooks: .init(
             latestSamples: { worker.copyLatestSamples(into: &$0) },
             transcribe: { samples, seq in try transcribe(samples, engine, seq) },
             cancel: cancel,

@@ -6,7 +6,8 @@
 //! graphs): the same windows, prompt, positions and stopping rule, so a
 //! transcript here is the transcript the benchmark scored. One addition: a
 //! window whose decode runs to the token limit without ending is decoded
-//! again in shorter pieces (`Engine::piece`).
+//! again in shorter pieces (`Engine::piece`). A live preview can be stopped
+//! part way (`Engine::transcribe_until`).
 //!
 //! ONNX Runtime is loaded at run time from a dynamic library ([`init`]).
 
@@ -36,6 +37,8 @@ const HALVINGS: usize = 2;
 /// A piece shorter than twice this is not halved again.
 const PIECE_LEAST: usize = 4 * SAMPLE_RATE;
 pub const SAMPLE_RATE: usize = 16_000;
+/// The error a stopped decode unwinds with, inside this crate only.
+const STOPPED: &str = "OpenSpeech: stopped";
 
 enum Runtime {
     Unloaded,
@@ -257,12 +260,37 @@ impl Engine {
 
     /// Mono 16 kHz samples to text.
     pub fn transcribe(&mut self, x: &[f32], options: &Options) -> Result<Transcript, String> {
+        self.transcribe_until(x, options, &|| false)?
+            .ok_or_else(|| STOPPED.to_string())
+    }
+
+    /// `transcribe`, given up as soon as `stop` says so: it is asked before
+    /// each graph run and between generated tokens, so a graph already
+    /// running finishes first. `Ok(None)` when it stopped.
+    pub fn transcribe_until(
+        &mut self,
+        x: &[f32],
+        options: &Options,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<Transcript>, String> {
+        match self.decode(x, options, stop) {
+            Err(e) if e == STOPPED => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
+    fn decode(
+        &mut self,
+        x: &[f32],
+        options: &Options,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Transcript, String> {
         let prompt = self.prompt(options)?;
         let cuts = window::windows(x);
         let mut tokens = Vec::new();
         let mut runs = Runs::default();
         for &(a, b) in &cuts {
-            tokens.extend(self.piece(&x[a..b], &prompt, HALVINGS, &mut runs)?);
+            tokens.extend(self.piece(&x[a..b], &prompt, HALVINGS, &mut runs, stop)?);
         }
         // language tags are ids 18-36 (`spec.V1_LANGS`)
         let language = tokens
@@ -304,8 +332,9 @@ impl Engine {
         prompt: &[i64],
         halvings: usize,
         runs: &mut Runs,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Vec<i64>, String> {
-        let t = self.window(x, prompt)?;
+        let t = self.window(x, prompt, stop)?;
         if t.len() < MAX_NEW || t.last() == Some(&self.vocab.eot) {
             return Ok(t);
         }
@@ -315,14 +344,27 @@ impl Engine {
             return Ok(Vec::new());
         }
         let cut = window::split(x).clamp(PIECE_LEAST, x.len() - PIECE_LEAST);
-        let mut tokens = self.piece(&x[..cut], prompt, halvings - 1, runs)?;
-        tokens.extend(self.piece(&x[cut..], prompt, halvings - 1, runs)?);
+        let mut tokens = self.piece(&x[..cut], prompt, halvings - 1, runs, stop)?;
+        tokens.extend(self.piece(&x[cut..], prompt, halvings - 1, runs, stop)?);
         Ok(tokens)
     }
 
     /// One window: encoder, cross-attention keys and values, then greedy
     /// decoding (prefill on the prompt, one token per step).
-    fn window(&mut self, x: &[f32], prompt: &[i64]) -> Result<Vec<i64>, String> {
+    fn window(
+        &mut self,
+        x: &[f32],
+        prompt: &[i64],
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<i64>, String> {
+        let stopped = || {
+            if stop() {
+                Err(STOPPED.to_string())
+            } else {
+                Ok(())
+            }
+        };
+        stopped()?;
         let audio = Tensor::from_array(([1usize, x.len()], x.to_vec())).map_err(err)?;
         let lens = Tensor::from_array(([1usize], vec![x.len() as i64])).map_err(err)?;
         let mut enc = self
@@ -336,6 +378,7 @@ impl Engine {
             .remove("enc_lens")
             .ok_or("OpenSpeech: encoder gave no lengths")?;
         drop(enc);
+        stopped()?;
         let mut cross = self
             .cross
             .run(ort::inputs!["enc" => enc_out, "enc_lens" => enc_lens])
@@ -353,6 +396,7 @@ impl Engine {
             }
         }
         drop(cross);
+        stopped()?;
 
         let p = prompt.len();
         let layers = self.layers;
@@ -382,6 +426,7 @@ impl Engine {
             if next == self.vocab.eot || ids.len() >= MAX_NEW {
                 return Ok(ids);
             }
+            stopped()?;
             let pos = (self.max_prompt_pos + t - p as i64)
                 .min(self.max_prompt_pos + self.max_text_pos - 1);
             let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue)> = vec![
