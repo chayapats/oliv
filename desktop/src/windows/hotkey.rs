@@ -1,12 +1,15 @@
 //! Global push-to-talk on a dedicated Win32 hook thread. The hook only updates
 //! key state and sends a command; capture, HTTP and IPC never run inside it.
+//! While Right Shift is held, a timer on the same thread notices a release that
+//! never arrives (see `state::LOST_AFTER`); no timer runs otherwise.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -20,6 +23,57 @@ static INJECTED_EVENTS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static HOOK: RefCell<Option<(Keys, mpsc::Sender<Command>)>> = const { RefCell::new(None) };
+    /// The hook thread's timer while Right Shift is held, else 0.
+    static TIMER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How often a held Right Shift is checked for a lost release.
+const CHECK_MS: u32 = 250;
+
+/// Shown when the Filter Keys prompt took the key, so the user knows why the
+/// recording ended early and what to do; `docs/WINDOWS.md` has the setting.
+const FILTER_KEYS_NOTICE: &str =
+    "Windows ถามเรื่อง Filter Keys (กด Shift ขวาค้าง 8 วินาที) จึงหยุดอัดแล้ว ตอบ No ได้เลย";
+const LOST_NOTICE: &str = "ไม่เห็นการปล่อย Shift ขวา จึงหยุดอัดแล้ว";
+
+/// On the hook thread: a timer only while there is a release to wait for.
+fn keep_timer(watching: bool) {
+    TIMER.with(|timer| match (watching, timer.get()) {
+        (true, 0) => timer.set(unsafe { SetTimer(null_mut(), 0, CHECK_MS, None) }),
+        (false, id) if id != 0 => {
+            unsafe { KillTimer(null_mut(), id) };
+            timer.set(0);
+        }
+        _ => {}
+    });
+}
+
+/// On the hook thread, from its timer: a held Right Shift whose release was lost.
+fn check_lost() {
+    let lost = HOOK.with(|hook| {
+        let mut hook = hook.borrow_mut();
+        let (keys, tx) = hook.as_mut()?;
+        let command = keys.lost(Instant::now());
+        keep_timer(keys.watching());
+        let command = command?;
+        tx.send(command).ok()
+    });
+    if lost.is_some() {
+        let filter_keys = crate::filter_keys::shortcut_on().unwrap_or(false);
+        eprintln!(
+            "Right Shift: its repeats stopped and no release came; recording stopped{}",
+            if filter_keys {
+                " (Windows' Filter Keys prompt: Right Shift held 8 s; see [windows] pause_filter_keys_shortcut in docs/WINDOWS.md)"
+            } else {
+                ""
+            }
+        );
+        crate::notify::alert(if filter_keys {
+            FILTER_KEYS_NOTICE
+        } else {
+            LOST_NOTICE
+        });
+    }
 }
 
 #[path = "hotkey_state.rs"]
@@ -45,8 +99,13 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
                 let Some((keys, tx)) = hook.as_mut() else {
                     return false;
                 };
-                let (command, suppress) =
-                    keys.event(key.vkCode, down, key.flags & LLKHF_INJECTED != 0);
+                let (command, suppress) = keys.event(
+                    key.vkCode,
+                    down,
+                    key.flags & LLKHF_INJECTED != 0,
+                    Instant::now(),
+                );
+                keep_timer(keys.watching());
                 if let Some(command) = command
                     && tx.send(command).is_err()
                 {
@@ -110,6 +169,10 @@ pub fn spawn(callback: impl Fn(Command) + Send + 'static) -> Result<(), String> 
                         }
                         break;
                     }
+                    if message.message == WM_TIMER && message.hwnd.is_null() {
+                        check_lost();
+                        continue;
+                    }
                     unsafe {
                         TranslateMessage(&message);
                         DispatchMessageW(&message);
@@ -140,7 +203,7 @@ pub fn spawn(callback: impl Fn(Command) + Send + 'static) -> Result<(), String> 
 mod tests {
     use super::*;
     use std::mem::size_of;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_RSHIFT,
     };
@@ -156,16 +219,20 @@ mod tests {
     #[test]
     fn injected_release_and_escape_cannot_end_a_physical_recording() {
         let mut keys = Keys::default();
+        let now = Instant::now();
         assert_eq!(
-            keys.event(VK_RSHIFT as u32, true, false),
+            keys.event(VK_RSHIFT as u32, true, false, now),
             (Some(Command::Start), true)
         );
-        assert_eq!(keys.event(VK_RSHIFT as u32, false, true), (None, false));
-        assert_eq!(keys.event(0x1B, true, true), (None, false));
+        assert_eq!(
+            keys.event(VK_RSHIFT as u32, false, true, now),
+            (None, false)
+        );
+        assert_eq!(keys.event(0x1B, true, true, now), (None, false));
         assert!(keys.held);
         assert!(!keys.cancelled);
         assert_eq!(
-            keys.event(VK_RSHIFT as u32, false, false),
+            keys.event(VK_RSHIFT as u32, false, false, now),
             (Some(Command::Stop), true)
         );
     }

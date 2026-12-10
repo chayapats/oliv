@@ -37,7 +37,12 @@ param(
     # Skip ONNX Runtime: dictation through a server only.
     [switch]$ServerOnly,
     [switch]$NoStart,
-    [switch]$NoAutoStart
+    [switch]$NoAutoStart,
+    # Holding Right Shift for 8 seconds is also Windows' Filter Keys shortcut,
+    # whose prompt ends a longer dictation. Without either switch a person at
+    # the console is asked once (docs/WINDOWS.md).
+    [switch]$PauseFilterKeysShortcut,
+    [switch]$KeepFilterKeysShortcut
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,6 +74,75 @@ function Invoke-WhileLocked([scriptblock]$Action) {
             Start-Sleep -Milliseconds 250
         }
     }
+}
+
+function Restore-FilterKeysShortcut {
+    # OLIV turned only Windows' Filter Keys shortcut off, for this sign-in and
+    # without saving it; put back what the user's saved setting says.
+    try {
+        $saved = (Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Accessibility\Keyboard Response' -Name Flags -ErrorAction Stop).Flags
+        if (([int]$saved -band 4) -eq 0) { return }
+        if (-not ('OlivSetup.FilterKeys' -as [type])) {
+            Add-Type -Namespace OlivSetup -Name FilterKeys -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Settings { public uint Size, Flags, Wait, Delay, Repeat, Bounce; }
+[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfoW(uint action, uint size, ref Settings value, uint save);
+'@
+        }
+        $settings = New-Object OlivSetup.FilterKeys+Settings
+        $settings.Size = 24
+        if (-not [OlivSetup.FilterKeys]::SystemParametersInfoW(0x32, 24, [ref]$settings, 0)) { return }
+        if ($settings.Flags -band 4) { return }
+        $settings.Flags = $settings.Flags -bor 4
+        if ([OlivSetup.FilterKeys]::SystemParametersInfoW(0x33, 24, [ref]$settings, 0)) {
+            Write-Host 'The Filter Keys keyboard shortcut is back on, as your Windows setting says.'
+        }
+    } catch {
+        Write-Warning "Could not put the Filter Keys shortcut back: $_ (it comes back when you sign out)."
+    }
+}
+
+# Only a person at a console is asked; a script, CI or a task without input
+# gets no question and nothing changes. $null: no answer.
+function Read-FilterKeysAnswer {
+    try {
+        if (-not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { return $null }
+        if ([Environment]::GetCommandLineArgs() -match '^-NonI') { return $null }
+        Write-Host ''
+        # Lines under 80 characters: a new console window is 80 wide.
+        Write-Host 'Holding Right Shift for 8 seconds is also the Windows keyboard shortcut'
+        Write-Host 'for Filter Keys. Windows then asks "Do you want to turn on Filter Keys?",'
+        Write-Host 'and that ends a dictation longer than 8 seconds. OLIV can turn that'
+        Write-Host 'shortcut off while it runs, until you sign out. Filter Keys itself and'
+        Write-Host 'your saved Windows setting stay as they are, and uninstalling OLIV puts'
+        Write-Host 'the shortcut back.'
+        Write-Host -NoNewline 'Turn the Filter Keys shortcut off while OLIV runs? [y/N] (60 s) '
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 100; continue }
+            $key = [Console]::ReadKey($true).Key
+            if ($key -eq [ConsoleKey]::Y) { Write-Host 'y'; return $true }
+            if ($key -in @([ConsoleKey]::N, [ConsoleKey]::Enter, [ConsoleKey]::Escape)) { Write-Host 'n'; return $false }
+        }
+        Write-Host 'no answer: left as it is'
+    } catch { }
+    return $null
+}
+
+# Set `Key = true|false` in config.toml's [Table], keeping the rest of the file.
+function Set-ConfigFlag([string]$Path, [string]$Table, [string]$Key, [bool]$Value) {
+    $text = [IO.File]::ReadAllText($Path)
+    $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $line = '{0} = {1}' -f $Key, $(if ($Value) { 'true' } else { 'false' })
+    $name = [regex]::Escape($Key)
+    $set = [regex]('(?m)^[ \t]*' + $name + '[ \t]*=[^\r\n]*')
+    $example = [regex]('(?m)^#[ \t]*' + $name + '[ \t]*=[^\r\n]*')
+    $header = [regex]('(?m)^[ \t]*\[' + [regex]::Escape($Table) + '\][^\r\n]*')
+    if ($set.IsMatch($text)) { $text = $set.Replace($text, $line, 1) }
+    elseif ($example.IsMatch($text)) { $text = $example.Replace($text, $line, 1) }
+    elseif ($header.IsMatch($text)) { $m = $header.Match($text); $text = $text.Insert($m.Index + $m.Length, $nl + $line) }
+    else { $text = $text.TrimEnd() + $nl + $nl + "[$Table]" + $nl + $line + $nl }
+    # Writing over the file keeps its private access list.
+    [IO.File]::WriteAllText($Path, $text, (New-Object Text.UTF8Encoding($false)))
 }
 
 function Copy-IfDifferentPath([string]$Source, [string]$Destination) {
@@ -293,6 +367,30 @@ if ($newConfig) {
 # An existing file can have a protected, broadly readable ACL of its own.
 # Securing only its parent would leave that token accessible to other users.
 Set-PrivateAcl -Path $config
+
+# Windows' Filter Keys shortcut (Right Shift held 8 s): changed only on a yes.
+# The daemon reads the answer when it starts, before the first dictation.
+$filterKeysFlag = 'pause_filter_keys_shortcut'
+$configText = [IO.File]::ReadAllText($config)
+$pausedBefore = $configText -match ('(?m)^[ \t]*' + $filterKeysFlag + '[ \t]*=[ \t]*true\b')
+$answeredBefore = $configText -match ('(?m)^[ \t]*' + $filterKeysFlag + '[ \t]*=')
+$shortcutSaved = $true
+try {
+    $shortcutSaved = ([int](Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Accessibility\Keyboard Response' -Name Flags -ErrorAction Stop).Flags -band 4) -ne 0
+} catch { }
+$pauseFilterKeys = if ($PauseFilterKeysShortcut) { $true }
+    elseif ($KeepFilterKeysShortcut) { $false }
+    elseif (-not $answeredBefore -and $shortcutSaved) { Read-FilterKeysAnswer }
+    else { $null }
+if ($null -ne $pauseFilterKeys) {
+    Set-ConfigFlag $config 'windows' $filterKeysFlag $pauseFilterKeys
+    if ($pausedBefore -and -not $pauseFilterKeys) { Restore-FilterKeysShortcut }
+}
+if ($pauseFilterKeys -or ($null -eq $pauseFilterKeys -and $pausedBefore)) {
+    Write-Host 'Filter Keys shortcut (Right Shift held 8 s): off while OLIV runs ([windows] pause_filter_keys_shortcut = true).'
+} elseif ($shortcutSaved) {
+    Write-Host 'Filter Keys shortcut (Right Shift held 8 s) left on: a dictation held longer ends at its prompt. See docs/WINDOWS.md.'
+}
 
 # Windows PowerShell ships with Windows; this does not require VBScript.
 # A literal here-string also keeps user-specific paths out of executable code.

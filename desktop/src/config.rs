@@ -86,6 +86,16 @@ impl Default for Local {
     }
 }
 
+/// `[windows]`: read only by the Windows client, accepted everywhere so one
+/// file can move between computers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Windows {
+    /// Holding Right Shift for 8 seconds is also Windows' Filter Keys
+    /// shortcut, whose prompt cuts a long dictation off. true (the user's yes):
+    /// the daemon turns that shortcut off for the sign-in it runs in.
+    pub pause_filter_keys_shortcut: bool,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Config {
     pub engine: Engine,
@@ -98,6 +108,7 @@ pub struct Config {
     pub vocabulary: Vec<String>,
     /// `{spoken: written}` in file order (oliv-api applies them in order).
     pub replacements: Vec<(String, String)>,
+    pub windows: Windows,
 }
 
 impl std::fmt::Debug for Config {
@@ -324,6 +335,20 @@ fn engine(engine: Option<&Table>, server: Option<&Server>) -> Result<Engine, Str
     }
 }
 
+fn windows(windows: Option<&Table>) -> Result<Windows, String> {
+    let Some(windows) = windows else {
+        return Ok(Windows::default());
+    };
+    known(windows, "windows", &["pause_filter_keys_shortcut"])?;
+    match windows.get("pause_filter_keys_shortcut") {
+        None => Ok(Windows::default()),
+        Some(Value::Boolean(pause)) => Ok(Windows {
+            pause_filter_keys_shortcut: *pause,
+        }),
+        Some(_) => Err("windows.pause_filter_keys_shortcut must be true or false".into()),
+    }
+}
+
 /// Parse the text of `config.toml`.
 pub fn parse(text: &str) -> Result<Config, String> {
     let t: Table = text.parse().map_err(|_: toml::de::Error| {
@@ -332,7 +357,14 @@ pub fn parse(text: &str) -> Result<Config, String> {
     known(
         &t,
         "",
-        &["engine", "local", "server", "dictate", "replacements"],
+        &[
+            "engine",
+            "local",
+            "server",
+            "dictate",
+            "replacements",
+            "windows",
+        ],
     )?;
     let server = table(&t, "server")?.map(server).transpose()?;
     let engine = engine(table(&t, "engine")?, server.as_ref())?;
@@ -371,6 +403,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
         thai_format: flag(dictate, "thai_format")?,
         vocabulary,
         replacements,
+        windows: windows(table(&t, "windows")?)?,
     })
 }
 
@@ -706,5 +739,26 @@ mod tests {
         let c = load_from(&missing).unwrap();
         assert_eq!(c.engine, Engine::Local);
         assert!(c.server.is_none());
+    }
+
+    #[test]
+    fn the_filter_keys_shortcut_is_left_alone_unless_the_user_said_yes() {
+        assert!(!parse("").unwrap().windows.pause_filter_keys_shortcut);
+        assert!(
+            !parse("[windows]\n")
+                .unwrap()
+                .windows
+                .pause_filter_keys_shortcut
+        );
+        let yes = parse("[windows]\npause_filter_keys_shortcut = true\n").unwrap();
+        assert!(yes.windows.pause_filter_keys_shortcut);
+        let no = parse("[windows]\npause_filter_keys_shortcut = false\n").unwrap();
+        assert!(!no.windows.pause_filter_keys_shortcut);
+        for bad in [
+            "[windows]\npause_filter_keys_shortcut = \"yes\"\n",
+            "[windows]\npause_filter_keys = true\n",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }

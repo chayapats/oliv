@@ -417,6 +417,10 @@ impl Daemon {
             }),
             None => json!({"ok": true, "state": "idle", "queued": queued}),
         };
+        #[cfg(windows)]
+        if let Ok(on) = crate::filter_keys::shortcut_on() {
+            status["filter_keys_shortcut"] = json!(if on { "on" } else { "off" });
+        }
         if let Ok(cfg) = config::load() {
             status["engine"] = json!(cfg.engine.as_str());
             if cfg.engine == Engine::Local {
@@ -454,6 +458,13 @@ pub fn run() -> Result<(), String> {
         "oliv {} daemon on {}",
         env!("CARGO_PKG_VERSION"),
         store::socket_path()?.display()
+    );
+    // Before the first dictation: Windows decides about its Filter Keys
+    // prompt when Right Shift goes down.
+    #[cfg(windows)]
+    eprintln!(
+        "{}",
+        crate::filter_keys::apply(cfg.windows.pause_filter_keys_shortcut)
     );
     if cfg.engine == Engine::Local {
         eprintln!(

@@ -357,6 +357,7 @@ mod tests {
             thai_format: true,
             vocabulary: vec!["Grafana".into()],
             replacements: vec![("ซี".into(), "C".into()), ("เอ".into(), "A".into())],
+            windows: Default::default(),
         }
     }
 

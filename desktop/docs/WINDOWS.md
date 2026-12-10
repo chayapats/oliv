@@ -61,6 +61,47 @@ What to expect:
   of characters wrong, against 8.72% with AVX2). That was measured under emulation
   on a Mac; nobody has measured how much slower such a processor is.
 
+### Dictating for longer than 8 seconds (Filter Keys)
+
+Holding Right Shift for 8 seconds is also the Windows keyboard shortcut for Filter
+Keys, and it is on by default. Windows then asks "Do you want to turn on Filter
+Keys?". That prompt takes the keyboard: OLIV no longer sees Right Shift being let
+go, and the text would be pasted into the prompt. Windows makes that decision when
+the key goes down, so the shortcut has to be off before you start speaking.
+
+- **The installer asks once:** "Turn the Filter Keys shortcut off while OLIV
+  runs?". Yes writes `[windows] pause_filter_keys_shortcut = true` to
+  `config.toml`. Then the daemon turns off that shortcut, and only that, each time
+  it starts. Filter Keys itself is not changed. Nothing is written to your Windows
+  profile, so the saved setting comes back when you sign out. No, or no answer
+  within 60 seconds, changes nothing. The question is not asked when the shortcut
+  is already off, or when the installer has no person to ask (CI, scripts). Answer
+  in advance with `-PauseFilterKeysShortcut` or `-KeepFilterKeysShortcut`.
+- **To undo it,** run the installer with `-KeepFilterKeysShortcut`: it sets the key
+  to `false` and puts the shortcut back at once. Uninstalling also puts it back,
+  and so does signing out once the key is `false`. Turning the shortcut on in
+  Settings > Accessibility > Keyboard > Filter keys also works right away.
+- **With the shortcut left on,** a dictation held past 8 seconds ends at the
+  prompt. While Right Shift is held, Windows repeats it about 30 times a second.
+  When those repeats stop and no release follows within 1 second (or three repeat
+  gaps, for slow repeat settings), OLIV stops the recording. A notice says why.
+  The text from the first 9 seconds or so goes wherever the focus is, which is the
+  prompt, so take it from `oliv.exe last`. Answer the prompt with No.
+- Every recording ends after 2 minutes at the latest, and then it is sent.
+- `oliv.exe status --json` shows `"filter_keys_shortcut": "on"` or `"off"`.
+
+Measured in a Windows 11 ARM64 VM with a USB keyboard (QEMU):
+- With the shortcut on, the prompt took the focus 8.2-8.6 s after the key went down.
+  After that, the keyboard hook saw no further repeats and no release, at all.
+  Neither `GetAsyncKeyState` nor Raw Input showed the key down while the hook
+  swallowed it, so they cannot tell when it is let go.
+- Turning the shortcut off after the key went down still gave the prompt.
+- With the shortcut turned off before the press, a 20-second hold repeated 590
+  times and ended with a normal release. The saved setting (`Flags` = 126) was
+  unchanged.
+
+Not checked: a physical keyboard on a real PC, and Windows 10.
+
 ### If ONNX Runtime does not load
 
 `onnxruntime.dll` is Microsoft's official build and needs the Microsoft Visual C++
@@ -135,7 +176,8 @@ keeps using the server.
 ## What the installer does
 
 The installer installs for the current user only, needs no admin rights, does not
-change PATH and does not touch the server. Re-installing keeps the existing
+change PATH and does not touch the server. It asks one question, about Windows'
+Filter Keys shortcut ([above](#dictating-for-longer-than-8-seconds-filter-keys)). Re-installing keeps the existing
 config/key/history/model and stops only the process whose executable path matches
 the file being updated.
 
@@ -195,7 +237,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\
 ```
 
 The uninstaller removes only the startup entry that matches this installation, stops
-only the same executable path and deletes only files the installer created. When
+only the same executable path and deletes only files the installer created. If you
+had let OLIV turn off the Filter Keys shortcut, the uninstaller turns it back on as
+your Windows setting says. When
 running it from a source checkout for a custom location, pass the same `-InstallDir`.
 
 ## CI and artifacts
@@ -260,6 +304,7 @@ On Windows 10/11 with a normal user account; record the Windows version, audio
 device, target app/version, commit and the result of each item:
 
 - [ ] Local mode, new install with the plain install command: hold and release Right Shift once, Thai/English pasted correctly, nothing sent anywhere.
+- [ ] Filter Keys: answer yes during install, then hold Right Shift for 20 s and for 60 s while speaking. No Filter Keys prompt appears, and the whole text is pasted into Notepad. With the shortcut on, a 10 s hold ends at the prompt, the notice says why, and `status` is `idle`.
 - [ ] Local mode: seconds from key release to paste for a short and a long sentence (first press after start, and with the model loaded); memory of `oliv.exe` loaded and after the idle unload; processor model.
 - [ ] Local mode on a PC that never had the Visual C++ runtime installed: the installer offers Microsoft's installer, Windows asks for permission, and `oliv.exe models` then says that ONNX Runtime loads; with the permission declined it says what is missing.
 - [ ] Server mode: hold and release Right Shift once: one clip, one request, Thai/English pasted correctly.

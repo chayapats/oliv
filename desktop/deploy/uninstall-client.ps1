@@ -57,6 +57,38 @@ foreach ($running in @(Get-Process -Name 'oliv' -ErrorAction SilentlyContinue)) 
         $running.WaitForExit()
     }
 }
+function Restore-FilterKeysShortcut {
+    # OLIV turned only Windows' Filter Keys shortcut off, for this sign-in and
+    # without saving it; put back what the user's saved setting says.
+    try {
+        $saved = (Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Accessibility\Keyboard Response' -Name Flags -ErrorAction Stop).Flags
+        if (([int]$saved -band 4) -eq 0) { return }
+        if (-not ('OlivSetup.FilterKeys' -as [type])) {
+            Add-Type -Namespace OlivSetup -Name FilterKeys -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Settings { public uint Size, Flags, Wait, Delay, Repeat, Bounce; }
+[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfoW(uint action, uint size, ref Settings value, uint save);
+'@
+        }
+        $settings = New-Object OlivSetup.FilterKeys+Settings
+        $settings.Size = 24
+        if (-not [OlivSetup.FilterKeys]::SystemParametersInfoW(0x32, 24, [ref]$settings, 0)) { return }
+        if ($settings.Flags -band 4) { return }
+        $settings.Flags = $settings.Flags -bor 4
+        if ([OlivSetup.FilterKeys]::SystemParametersInfoW(0x33, 24, [ref]$settings, 0)) {
+            Write-Host 'The Filter Keys keyboard shortcut is back on, as your Windows setting says.'
+        }
+    } catch {
+        Write-Warning "Could not put the Filter Keys shortcut back: $_ (it comes back when you sign out)."
+    }
+}
+
+# Only when the user had said yes to turning it off (config.toml, [windows]).
+$configFile = Join-Path $env:APPDATA 'oliv\config.toml'
+if ((Test-Path -LiteralPath $configFile -PathType Leaf) -and
+    ([IO.File]::ReadAllText($configFile) -match '(?m)^[ \t]*pause_filter_keys_shortcut[ \t]*=[ \t]*true\b')) {
+    Restore-FilterKeysShortcut
+}
+
 $installed = @('oliv.exe', 'start-oliv.ps1', 'uninstall-client.ps1', 'config.example.toml',
     'onnxruntime.dll', 'ONNXRUNTIME-LICENSE.txt', 'ONNXRUNTIME-ThirdPartyNotices.txt')
 foreach ($name in $installed) {

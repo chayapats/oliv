@@ -269,6 +269,11 @@ it the installer downloads Microsoft's own installer for it, checks that Microso
 signed the file, and Windows then asks for permission to run it
 ([details](docs/WINDOWS.md#if-onnx-runtime-does-not-load)).
 
+Holding Right Shift for 8 seconds is also Windows' shortcut for Filter Keys, and its
+prompt ends a longer dictation. The installer asks whether OLIV may turn that
+shortcut (only the shortcut) off while it runs, until you sign out
+([details](docs/WINDOWS.md#dictating-for-longer-than-8-seconds-filter-keys)).
+
 An interrupted model download continues when you run the installer again. With
 `-SkipModel` the installer leaves the model for later:
 

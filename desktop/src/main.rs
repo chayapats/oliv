@@ -8,6 +8,9 @@ mod config;
 mod daemon;
 mod draw;
 #[cfg(windows)]
+#[path = "windows/filter_keys.rs"]
+mod filter_keys;
+#[cfg(windows)]
 #[path = "windows/hotkey.rs"]
 mod hotkey;
 mod ipc;

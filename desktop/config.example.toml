@@ -45,5 +45,13 @@ thai_format = true
 # request to a server).
 vocabulary = []
 
+[windows]
+# Windows only. Holding Right Shift for 8 seconds is also Windows' keyboard
+# shortcut for Filter Keys: Windows asks "Do you want to turn on Filter Keys?"
+# and that prompt ends a longer dictation. true: OLIV turns that shortcut (only
+# the shortcut, not Filter Keys) off while it runs, until you sign out; your
+# saved Windows setting is not changed. The installer asks; see docs/WINDOWS.md.
+# pause_filter_keys_shortcut = true
+
 # Spoken form = what to type, applied in this order after cleanup.
 [replacements]
