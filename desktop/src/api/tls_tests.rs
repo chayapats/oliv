@@ -110,7 +110,11 @@ fn trust_test_ca(cfg: &Config, ca: &[u8]) -> ureq::Agent {
         .root_certs(ureq::tls::RootCerts::new_with_certs(&[cert]))
         .build();
     // Same request policy as production; only the roots and ambient proxy differ.
-    agent_config(cfg).proxy(None).tls_config(tls).build().into()
+    agent_config(cfg.server().unwrap())
+        .proxy(None)
+        .tls_config(tls)
+        .build()
+        .into()
 }
 
 #[test]
@@ -148,7 +152,10 @@ fn production_tls_rejects_an_untrusted_certificate() {
         r#"{"ok":true,"final":"must not arrive"}"#,
     );
     let cfg = cfg(&server.url);
-    let production_roots = agent_config(&cfg).proxy(None).build().into();
+    let production_roots = agent_config(cfg.server().unwrap())
+        .proxy(None)
+        .build()
+        .into();
     let result = dictate_with_agent(&cfg, &[1], &production_roots);
     assert!(result.is_err(), "untrusted test CA was accepted");
     assert!(

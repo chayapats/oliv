@@ -1,5 +1,6 @@
-//! `~/.config/oliv/config.toml`: where oliv-api is, its token, and what each
-//! dictation asks for. The file holds the token, so it must be mode 600.
+//! `~/.config/oliv/config.toml`: whether speech becomes text on this computer
+//! or on an OLIV server, where that server is and its token, and what each
+//! dictation asks for. The file can hold the token, so it must be mode 600.
 //! The daemon reads it again for every dictation, so edits apply at once.
 
 #[cfg(unix)]
@@ -12,12 +13,72 @@ use url::{Host, Url};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The token of `config.example.toml`: a `[server]` still holding it was
+/// never filled in.
+pub const PLACEHOLDER_TOKEN: &str = "PUT-YOUR-INDIVIDUAL-KEY-HERE";
+
+/// Where speech becomes text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Engine {
+    /// On this computer: VISAI OpenSpeech int8 on the CPU.
+    Local,
+    /// On the OLIV server of `[server]`.
+    Server,
+}
+
+impl Engine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Engine::Local => "local",
+            Engine::Server => "server",
+        }
+    }
+}
+
+/// `[server]`: an OLIV server (oliv-api) and this device's key for it.
 #[derive(Clone, PartialEq)]
-pub struct Config {
+pub struct Server {
     /// Base URL of oliv-api; public endpoints require HTTPS.
     pub url: String,
     pub token: String,
     pub request_timeout: Duration,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("token", &"[redacted]")
+            .finish_non_exhaustive()
+    }
+}
+
+/// `[local]`: the on-device engine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Local {
+    /// Threads per model run; 0 picks from this computer's cores.
+    pub threads: usize,
+    /// The model leaves memory after this long without a dictation and loads
+    /// again at the next key press; zero keeps it loaded.
+    pub unload_after: Duration,
+}
+
+pub const DEFAULT_UNLOAD_MINUTES: u64 = 15;
+
+impl Default for Local {
+    fn default() -> Self {
+        Local {
+            threads: 0,
+            unload_after: Duration::from_secs(DEFAULT_UNLOAD_MINUTES * 60),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Config {
+    pub engine: Engine,
+    /// None when the file has no `[server]`.
+    pub server: Option<Server>,
+    pub local: Local,
     pub cleanup: bool,
     pub remove_fillers: bool,
     pub thai_format: bool,
@@ -29,8 +90,18 @@ pub struct Config {
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
+            .field("engine", &self.engine)
             .field("token", &"[redacted]")
             .finish_non_exhaustive()
+    }
+}
+
+impl Config {
+    /// The server to send audio to; an error when the file names none.
+    pub fn server(&self) -> Result<&Server, String> {
+        self.server
+            .as_ref()
+            .ok_or_else(|| "[server] is not set in config.toml".to_string())
     }
 }
 
@@ -144,13 +215,7 @@ fn server_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-/// Parse the text of `config.toml`.
-pub fn parse(text: &str) -> Result<Config, String> {
-    let t: Table = text.parse().map_err(|_: toml::de::Error| {
-        "invalid TOML in config (check syntax; values hidden)".to_string()
-    })?;
-    known(&t, "", &["server", "dictate", "replacements"])?;
-    let server = table(&t, "server")?.ok_or("[server] is missing")?;
+fn server(server: &Table) -> Result<Server, String> {
     known(server, "server", &["url", "token", "timeout_seconds"])?;
     let url = server_url(&string(server, "server", "url")?)?;
     let request_timeout = match server.get("timeout_seconds") {
@@ -162,6 +227,72 @@ pub fn parse(text: &str) -> Result<Config, String> {
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("server.token must be printable ASCII without spaces".into());
     }
+    Ok(Server {
+        url,
+        token,
+        request_timeout,
+    })
+}
+
+fn local(local: Option<&Table>) -> Result<Local, String> {
+    let mut out = Local::default();
+    let Some(local) = local else {
+        return Ok(out);
+    };
+    known(local, "local", &["threads", "unload_after_minutes"])?;
+    match local.get("threads") {
+        None => {}
+        Some(Value::Integer(n)) if (0..=64).contains(n) => out.threads = *n as usize,
+        Some(_) => return Err("local.threads must be a whole number, 0 (automatic) to 64".into()),
+    }
+    match local.get("unload_after_minutes") {
+        None => {}
+        Some(Value::Integer(n)) if (0..=1440).contains(n) => {
+            out.unload_after = Duration::from_secs(*n as u64 * 60);
+        }
+        Some(_) => {
+            return Err(
+                "local.unload_after_minutes must be whole minutes, 0 (never) to 1440".into(),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// `[engine] mode`, or without one: the server when `[server]` is filled in,
+/// else this computer. A file that only ever held the example's placeholder
+/// key has no server to talk to.
+fn engine(engine: Option<&Table>, server: Option<&Server>) -> Result<Engine, String> {
+    if let Some(engine) = engine {
+        known(engine, "engine", &["mode"])?;
+    }
+    match engine.and_then(|e| e.get("mode")) {
+        None => Ok(match server {
+            Some(s) if s.token != PLACEHOLDER_TOKEN => Engine::Server,
+            _ => Engine::Local,
+        }),
+        Some(Value::String(mode)) if mode == "local" => Ok(Engine::Local),
+        Some(Value::String(mode)) if mode == "server" => match server {
+            Some(_) => Ok(Engine::Server),
+            None => Err("engine.mode is \"server\" but [server] is missing".into()),
+        },
+        Some(_) => Err("engine.mode must be \"local\" or \"server\"".into()),
+    }
+}
+
+/// Parse the text of `config.toml`.
+pub fn parse(text: &str) -> Result<Config, String> {
+    let t: Table = text.parse().map_err(|_: toml::de::Error| {
+        "invalid TOML in config (check syntax; values hidden)".to_string()
+    })?;
+    known(
+        &t,
+        "",
+        &["engine", "local", "server", "dictate", "replacements"],
+    )?;
+    let server = table(&t, "server")?.map(server).transpose()?;
+    let engine = engine(table(&t, "engine")?, server.as_ref())?;
+    let local = local(table(&t, "local")?)?;
     let dictate = table(&t, "dictate")?;
     if let Some(d) = dictate {
         known(
@@ -188,9 +319,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
             .ok_or("[replacements] values must be strings")?,
     };
     Ok(Config {
-        url,
-        token,
-        request_timeout,
+        engine,
+        server,
+        local,
         cleanup: flag(dictate, "cleanup")?,
         remove_fillers: flag(dictate, "remove_fillers")?,
         thai_format: flag(dictate, "thai_format")?,
@@ -199,8 +330,13 @@ pub fn parse(text: &str) -> Result<Config, String> {
     })
 }
 
-/// Read and parse `path`; it holds the token, so group/other bits are refused.
+/// Read and parse `path`; it can hold the token, so group/other bits are
+/// refused. No file at all is a client that was never pointed at a server:
+/// every default, on this computer.
 pub fn load_from(path: &Path) -> Result<Config, String> {
+    if matches!(std::fs::metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return parse("");
+    }
     #[cfg(unix)]
     {
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -228,11 +364,74 @@ mod tests {
     #[test]
     fn minimal_turns_every_pass_on() {
         let c = parse(MIN).unwrap();
-        assert_eq!(c.url, "http://100.64.10.20:8083");
-        assert_eq!(c.token, "abc");
-        assert_eq!(c.request_timeout, Duration::from_secs(120));
+        let server = c.server().unwrap();
+        assert_eq!(server.url, "http://100.64.10.20:8083");
+        assert_eq!(server.token, "abc");
+        assert_eq!(server.request_timeout, Duration::from_secs(120));
+        // A filled-in server and nothing said about the engine: the server.
+        assert_eq!(c.engine, Engine::Server);
         assert!(c.cleanup && c.remove_fillers && c.thai_format);
         assert!(c.vocabulary.is_empty() && c.replacements.is_empty());
+    }
+
+    #[test]
+    fn no_server_means_this_computer() {
+        // Nothing at all, options only, and the example's untouched placeholder.
+        for text in [
+            "".to_string(),
+            "[dictate]\nthai_format = false\n".to_string(),
+            format!(
+                "[server]\nurl = \"https://oliv.example.com\"\ntoken = \"{PLACEHOLDER_TOKEN}\"\n"
+            ),
+        ] {
+            let c = parse(&text).unwrap();
+            assert_eq!(c.engine, Engine::Local, "{text}");
+            assert_eq!(c.local, Local::default());
+        }
+        let c = parse("").unwrap();
+        assert!(c.server.is_none());
+        assert!(c.server().unwrap_err().contains("[server]"));
+        assert!(c.cleanup && c.remove_fillers && c.thai_format);
+        assert_eq!(c.local.threads, 0);
+        assert_eq!(c.local.unload_after, Duration::from_secs(15 * 60));
+    }
+
+    #[test]
+    fn the_engine_can_be_chosen_either_way() {
+        // A server stays configured while dictation runs on this computer.
+        let c = parse(&format!("{MIN}[engine]\nmode = \"local\"\n")).unwrap();
+        assert_eq!(c.engine, Engine::Local);
+        assert_eq!(c.server().unwrap().token, "abc");
+        let c = parse(&format!("[engine]\nmode = \"server\"\n{MIN}")).unwrap();
+        assert_eq!(c.engine, Engine::Server);
+        // Asked for by name, even the placeholder is sent (and refused by the server).
+        let c = parse(&format!(
+            "[engine]\nmode = \"server\"\n[server]\nurl = \"https://oliv.example.com\"\ntoken = \"{PLACEHOLDER_TOKEN}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(c.engine, Engine::Server);
+        assert_eq!(Engine::Local.as_str(), "local");
+        assert_eq!(Engine::Server.as_str(), "server");
+    }
+
+    #[test]
+    fn local_engine_settings() {
+        let c = parse("[local]\nthreads = 6\nunload_after_minutes = 0\n").unwrap();
+        assert_eq!(c.engine, Engine::Local);
+        assert_eq!(c.local.threads, 6);
+        assert!(c.local.unload_after.is_zero());
+        let c = parse("[local]\nunload_after_minutes = 90\n").unwrap();
+        assert_eq!(c.local.unload_after, Duration::from_secs(5400));
+        for bad in [
+            "threads = -1",
+            "threads = 65",
+            "threads = \"4\"",
+            "unload_after_minutes = 1441",
+            "unload_after_minutes = 1.5",
+            "thread = 4",
+        ] {
+            assert!(parse(&format!("[local]\n{bad}\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -252,9 +451,35 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let c = parse(include_str!("../config.example.toml")).unwrap();
-        assert_eq!(c.url, "https://oliv.example.com");
-        assert_eq!(c.request_timeout, DEFAULT_TIMEOUT);
+        // As installed: on this computer, no server, nothing secret in it.
+        let text = include_str!("../config.example.toml");
+        let c = parse(text).unwrap();
+        assert_eq!(c.engine, Engine::Local);
+        assert!(c.server.is_none());
+        assert_eq!(c.local, Local::default());
+        assert!(c.cleanup && c.remove_fillers && c.thai_format);
+        // Its commented-out server lines are a valid server once uncommented.
+        let with_server: String = text
+            .lines()
+            .map(|line| match line.strip_prefix("# ") {
+                Some(rest)
+                    if ["[server]", "url = ", "token = ", "timeout_seconds = "]
+                        .iter()
+                        .any(|key| rest.starts_with(key)) =>
+                {
+                    rest
+                }
+                _ => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let c = parse(&with_server).unwrap();
+        let server = c.server().unwrap();
+        assert_eq!(server.url, "https://oliv.example.com");
+        assert_eq!(server.token, PLACEHOLDER_TOKEN);
+        assert_eq!(server.request_timeout, DEFAULT_TIMEOUT);
+        // The example says "local" by name, so the placeholder changes nothing.
+        assert_eq!(c.engine, Engine::Local);
     }
 
     #[test]
@@ -326,7 +551,10 @@ mod tests {
     fn timeout_is_bounded_whole_seconds() {
         for seconds in [10, 120, 180] {
             let c = parse(&format!("{MIN}timeout_seconds = {seconds}\n")).unwrap();
-            assert_eq!(c.request_timeout, Duration::from_secs(seconds));
+            assert_eq!(
+                c.server().unwrap().request_timeout,
+                Duration::from_secs(seconds)
+            );
         }
         for bad in ["9", "181", "-1", "0", "10.5", "true", "\"120\""] {
             assert!(parse(&format!("{MIN}timeout_seconds = {bad}\n")).is_err());
@@ -336,8 +564,19 @@ mod tests {
     #[test]
     fn errors() {
         for (bad, why) in [
-            ("", "no server"),
+            ("[server]\n", "empty server"),
             ("[server]\nurl = \"http://x\"\n", "no token"),
+            (
+                "[engine]\nmode = \"server\"\n",
+                "server mode without a server",
+            ),
+            ("[engine]\nmode = \"cloud\"\n", "unknown mode"),
+            ("[engine]\nmode = 1\n", "mode type"),
+            ("[engine]\nmod = \"local\"\n", "typo key in engine"),
+            (
+                "[engine]\nmode = \"local\"\n[server]\nurl = \"http://x\"\n",
+                "broken server beside local",
+            ),
             (
                 "[server]\nurl = \"http://x\"\ntoken = \"a\"\n",
                 "public http",
@@ -366,7 +605,18 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load_from(&p).unwrap_err().contains("mode 600"));
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(load_from(&p).unwrap().token, "abc");
+        assert_eq!(load_from(&p).unwrap().server().unwrap().token, "abc");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_file_is_the_default_config() {
+        let missing = std::env::temp_dir().join(format!(
+            "oliv-cfg-missing-{}/config.toml",
+            std::process::id()
+        ));
+        let c = load_from(&missing).unwrap();
+        assert_eq!(c.engine, Engine::Local);
+        assert!(c.server.is_none());
     }
 }

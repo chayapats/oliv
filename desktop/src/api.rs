@@ -1,5 +1,6 @@
 //! Talking to oliv-api `POST /v1/dictate` (see `docs/API-MIGRATION.md`),
-//! and what to do with its reply.
+//! and what to do with a dictation's reply, from the server or from the
+//! on-device engine (`local.rs` answers in the same terms).
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -7,7 +8,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::config::Config;
+use crate::config::{Config, Server};
 
 /// Identify the client honestly: edge proxies (e.g. Cloudflare's browser
 /// integrity check, error 1010) may reject generic library user agents.
@@ -150,9 +151,9 @@ pub fn parse_reply(status: u16, text: &str) -> Result<Reply, Failure> {
         .map_err(|_| failure("HTTP 200: invalid dictation fields; audio kept"))
 }
 
-fn agent_config(cfg: &Config) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+fn agent_config(server: &Server) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     ureq::Agent::config_builder()
-        .timeout_global(Some(cfg.request_timeout))
+        .timeout_global(Some(server.request_timeout))
         .user_agent(USER_AGENT)
         .max_redirects(0)
         .http_status_as_error(false)
@@ -182,13 +183,15 @@ fn retry_after(header: Option<&str>, now: SystemTime) -> Duration {
 }
 
 pub fn dictate(cfg: &Config, wav: &[u8]) -> Result<Reply, Failure> {
-    dictate_with_agent(cfg, wav, &agent_config(cfg).build().into())
+    let agent = agent_config(cfg.server()?).build().into();
+    dictate_with_agent(cfg, wav, &agent)
 }
 
 fn dictate_with_agent(cfg: &Config, wav: &[u8], agent: &ureq::Agent) -> Result<Reply, Failure> {
+    let server = cfg.server()?;
     let mut resp = agent
-        .post(&format!("{}/v1/dictate", cfg.url))
-        .header("Authorization", &format!("Bearer {}", cfg.token))
+        .post(&format!("{}/v1/dictate", server.url))
+        .header("Authorization", &format!("Bearer {}", server.token))
         .header("Content-Type", "application/json")
         .send(&serde_json::to_vec(&body(cfg, wav)).map_err(|_| failure("cannot encode request"))?)
         .map_err(transport_error)?;
@@ -227,9 +230,10 @@ fn dictate_with_agent(cfg: &Config, wav: &[u8], agent: &ureq::Agent) -> Result<R
 /// An optional diagnostic, never a prerequisite for recording/inference.
 /// No Authorization header and no backend readiness assumptions.
 pub fn health(cfg: &Config) -> Result<(), Failure> {
-    let agent: ureq::Agent = agent_config(cfg).build().into();
+    let server = cfg.server()?;
+    let agent: ureq::Agent = agent_config(server).build().into();
     let mut response = agent
-        .get(&format!("{}/health", cfg.url))
+        .get(&format!("{}/health", server.url))
         .call()
         .map_err(transport_error)?;
     let status = response.status().as_u16();
@@ -329,11 +333,25 @@ pub fn history_entry(
 mod tests {
     use super::*;
 
+    fn at(url: String) -> Config {
+        Config {
+            server: Some(Server {
+                url,
+                ..cfg().server.unwrap()
+            }),
+            ..cfg()
+        }
+    }
+
     fn cfg() -> Config {
         Config {
-            url: "http://h:1".into(),
-            token: "t".into(),
-            request_timeout: crate::config::DEFAULT_TIMEOUT,
+            engine: crate::config::Engine::Server,
+            server: Some(Server {
+                url: "http://h:1".into(),
+                token: "t".into(),
+                request_timeout: crate::config::DEFAULT_TIMEOUT,
+            }),
+            local: crate::config::Local::default(),
             cleanup: true,
             remove_fillers: false,
             thai_format: true,
@@ -446,7 +464,7 @@ mod tests {
     #[test]
     fn dictate_over_http() {
         let (url, h) = serve_once(200, r#"{"ok":true,"raw":"a","final":"b"}"#);
-        let c = Config { url, ..cfg() };
+        let c = at(url);
         let r = dictate(&c, &[9]).unwrap();
         assert_eq!(r.final_text, "b");
         let req = h.join().unwrap();
@@ -458,7 +476,7 @@ mod tests {
     #[test]
     fn dictate_server_error_and_down() {
         let (url, h) = serve_once(502, r#"{"ok":false,"error":"stt down"}"#);
-        let c = Config { url, ..cfg() };
+        let c = at(url);
         assert!(dictate(&c, &[9]).unwrap_err().contains("server/pipeline"));
         h.join().unwrap();
         // Nothing listens on a port we just released.
@@ -467,10 +485,13 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let c = Config {
-            url: format!("http://127.0.0.1:{port}"),
+        let c = at(format!("http://127.0.0.1:{port}"));
+        assert!(dictate(&c, &[9]).is_err());
+        // No server in the config: refused before anything is sent.
+        let none = Config {
+            server: None,
             ..cfg()
         };
-        assert!(dictate(&c, &[9]).is_err());
+        assert!(dictate(&none, &[9]).unwrap_err().contains("[server]"));
     }
 }

@@ -1,24 +1,42 @@
 # Linux: ~/.config/oliv/config.toml — copy this file there, then `chmod 600` it
 # Windows: %APPDATA%\oliv\config.toml — install-client.ps1 sets a private ACL.
-# (it holds your individual API key). The daemon reads it again for every dictation.
+# The daemon reads it again for every dictation, so edits apply at once.
 
-[server]
-# Base URL of your own self-hosted OLIV server (oliv-api). This is a placeholder.
-# Public endpoints require HTTPS with a valid certificate; plain http:// is only
-# accepted for loopback, private LAN (RFC1918) and CGNAT (100.64.0.0/10) addresses.
-url = "https://oliv.example.com"
-# A per-person/device API key with scope `dictate`, issued by the server operator.
-# Use a separately revocable key per device; never share or commit the real file.
-token = "PUT-YOUR-INDIVIDUAL-KEY-HERE"
+[engine]
+# Where speech becomes text:
+#   "local"   on this computer. No server, no account; audio never leaves it.
+#             Needs the speech model once: `oliv models download` (about 545 MB).
+#   "server"  on your own OLIV server, set up in [server] below.
+mode = "local"
+
+[local]
+# Threads the speech model uses. 0 picks from this computer's processor cores.
+threads = 0
+# The model (about 2 GB of memory) is unloaded after this many minutes without
+# a dictation and loads again at the next key press. 0 keeps it loaded.
+unload_after_minutes = 15
+
+# To dictate through your own self-hosted OLIV server (oliv-api) instead:
+# remove the "# " from the lines below, fill them in, and set mode = "server".
+# [server]
+# Base URL of the server. Public endpoints require HTTPS with a valid
+# certificate; plain http:// is only accepted for loopback, private LAN
+# (RFC1918) and CGNAT (100.64.0.0/10) addresses.
+# url = "https://oliv.example.com"
+# A per-person/device API key with scope `dictate`, issued by the server
+# operator. Use a separately revocable key per device; never share or commit
+# the real file.
+# token = "PUT-YOUR-INDIVIDUAL-KEY-HERE"
 # Total upload + API response deadline (10..180 seconds; default 120).
-timeout_seconds = 120
+# timeout_seconds = 120
 
 [dictate]
 # Every pass is on unless turned off here.
 cleanup = true
 remove_fillers = true
 thai_format = true
-# Words the cleanup should spell your way (sent with every request).
+# Words to spell your way (matched by sound on this computer; sent with every
+# request to a server).
 vocabulary = []
 
 # Spoken form = what to type, applied in this order after cleanup.
