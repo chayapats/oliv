@@ -1,0 +1,101 @@
+//! The whole on-device path against the real speech model, on a computer
+//! that has (or may fetch) it. Nothing here runs in an ordinary `cargo test`:
+//!
+//! ```text
+//! OLIV_MODELS_DIR=<folder> cargo test -p oliv-local --test on_device \
+//!     the_model_downloads -- --ignored
+//! OLIV_MODELS_DIR=<folder> OLIV_ONNXRUNTIME_DYLIB=<ONNX Runtime library> \
+//!     cargo test -p oliv-local --test on_device the_public_clip -- --ignored
+//! ```
+//!
+//! The first fetches about 545 MB from Hugging Face (nothing when the folder
+//! already holds the files). The clip is a public recording; see
+//! `desktop/tests/fixtures/README.md`.
+
+use oliv_local::dictate::{Settings, dictate};
+use oliv_local::engine::{self, Engine};
+use oliv_local::models::{self, Store};
+
+const CLIP: &[u8] = include_bytes!("../../tests/fixtures/fleurs-th-15912532957086827000.wav");
+/// What the speech model hears in it (the Mac app's worker gets the same).
+const RAW: &str = include_str!("../../tests/fixtures/fleurs-th-15912532957086827000.raw.txt");
+/// What the clip becomes with every `[dictate]` pass on (the client's defaults).
+const EXPECTED: &str = include_str!("../../tests/fixtures/fleurs-th-15912532957086827000.txt");
+
+fn store() -> Store {
+    assert!(
+        std::env::var_os("OLIV_MODELS_DIR").is_some(),
+        "set OLIV_MODELS_DIR: this test must not touch the user's own model folder"
+    );
+    Store::open().unwrap()
+}
+
+#[test]
+#[ignore = "fetches about 545 MB from Hugging Face into OLIV_MODELS_DIR"]
+fn the_model_downloads_and_passes_its_checksums() {
+    let store = store();
+    let mut last = 0;
+    store
+        .download(&models::endpoint().unwrap(), &mut |p| {
+            if p.percent() >= last + 10 {
+                last = p.percent();
+                eprintln!("{last}% {}", p.file);
+            }
+        })
+        .unwrap();
+    assert!(store.ready());
+    assert_eq!(store.bytes_to_fetch(), 0);
+    assert_eq!(store.verify(&mut |_| {}), []);
+    // A second run has nothing to do and asks the network for nothing.
+    store
+        .download("http://127.0.0.1:9", &mut |_| {})
+        .expect("a complete store needs no network");
+}
+
+#[test]
+#[ignore = "needs the downloaded model (OLIV_MODELS_DIR) and ONNX Runtime"]
+fn the_public_clip_becomes_the_expected_text() {
+    let store = store();
+    let samples = oliv_local::wav::decode(CLIP).unwrap();
+    assert_eq!(samples.len(), 122_880);
+    let mut engine = Engine::load(&store, 0).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!(
+        "loaded in {:.2}s, {} threads",
+        engine.load_seconds, engine.threads
+    );
+    let settings = Settings {
+        cleanup: true,
+        remove_fillers: true,
+        thai_format: true,
+        ..Default::default()
+    };
+    let first = dictate(&mut engine, &samples, &settings, None).unwrap();
+    eprintln!("raw:   {}", first.raw);
+    eprintln!("final: {}", first.final_text);
+    eprintln!(
+        "stt {:.2}s for {:.2}s of audio, cleanup {:.3}s, gate {}, flag {}",
+        first.t_stt,
+        samples.len() as f64 / 16_000.0,
+        first.t_cleanup,
+        first.gate_reason,
+        first.guardrail_flag
+    );
+    // The same audio gives the same text every time.
+    let second = dictate(&mut engine, &samples, &settings, None).unwrap();
+    assert_eq!(second.final_text, first.final_text);
+    assert!(!first.no_speech && !first.llm_ran && first.cleanup_error.is_none());
+    // With number formatting off the spoken words stay as the model wrote them.
+    let words = Settings {
+        thai_format: false,
+        ..settings.clone()
+    };
+    let spoken = dictate(&mut engine, &samples, &words, None).unwrap();
+    assert_eq!(spoken.final_text, RAW.trim_end());
+    // Silence never reaches the model.
+    let silent = dictate(&mut engine, &vec![0.0; 16_000], &settings, None).unwrap();
+    assert!(silent.no_speech && silent.final_text.is_empty());
+    drop(engine);
+    engine::shutdown();
+    assert_eq!(first.raw, RAW.trim_end());
+    assert_eq!(first.final_text, EXPECTED.trim_end());
+}

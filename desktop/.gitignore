@@ -4,6 +4,8 @@
 # Recorded speech and real configs hold private data; never commit them.
 *.wav
 /config.toml
+# The one public test recording (see tests/fixtures/README.md).
+!/tests/fixtures/fleurs-th-15912532957086827000.wav
 
 # Locally built Windows release packages.
 /oliv-windows-x64-*.zip

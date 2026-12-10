@@ -1,5 +1,7 @@
 //! Exercise the shipped CLI as child processes with isolated user data and a
-//! loopback HTTP server. Audio is generated silence, never a user's recording.
+//! loopback HTTP server. Audio is generated silence, never a user's recording
+//! (the on-device tests at the end use one public recording, see
+//! `tests/fixtures/README.md`).
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -75,6 +77,12 @@ impl Sandbox {
             .env("XDG_CONFIG_HOME", self.0.join("config"))
             .env("XDG_STATE_HOME", self.0.join("state"))
             .env("XDG_RUNTIME_DIR", self.0.join("run"))
+            // Never the real model folder, nor a library that happens to sit
+            // beside the test binary; the on-device tests name their own.
+            .env("XDG_DATA_HOME", self.0.join("data"))
+            .env("OLIV_MODELS_DIR", self.0.join("models"))
+            .env("OLIV_ONNXRUNTIME_DYLIB", self.0.join("no-onnxruntime"))
+            .env_remove("HF_ENDPOINT")
             .env("NO_PROXY", "127.0.0.1,localhost")
             .env("no_proxy", "127.0.0.1,localhost")
             .stdout(Stdio::piped())
@@ -88,6 +96,17 @@ impl Sandbox {
 
     fn configure(&self, url: &str) {
         self.configure_timeout(url, 120);
+    }
+
+    /// Write `text` as the config file (none at all is also a valid config).
+    fn config(&self, text: &str) {
+        let path = self.0.join("config/oliv/config.toml");
+        fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 
     fn configure_timeout(&self, url: &str, seconds: u64) {
@@ -132,7 +151,11 @@ impl Drop for Sandbox {
     }
 }
 
-fn finish(mut child: Child) -> Output {
+fn finish(child: Child) -> Output {
+    finish_within(child, Duration::from_secs(30))
+}
+
+fn finish_within(mut child: Child, limit: Duration) -> Output {
     // Drain both pipes while waiting: a long history must not fill stdout and
     // deadlock the child before its exit can be observed.
     let mut stdout = child.stdout.take().unwrap();
@@ -147,7 +170,7 @@ fn finish(mut child: Child) -> Output {
         stderr.read_to_end(&mut bytes).unwrap();
         bytes
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + limit;
     let mut timed_out = false;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -741,4 +764,249 @@ fn redirects_never_receive_audio_and_pending_is_retained() {
         assert_eq!(fs::read(wav).unwrap(), silence());
         assert!(sandbox.history().is_empty());
     }
+}
+
+// ---- On this computer (`[engine] mode = "local"`) ------------------------------
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+#[test]
+fn without_a_config_dictation_is_local_and_says_what_is_missing() {
+    let sandbox = Sandbox::new();
+    // No config file at all: a client nobody pointed at a server.
+    let status = sandbox.run(&["models", "--json"]);
+    assert!(!status.status.success());
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["engine"], "local");
+    assert_eq!(report["model"], "openspeech-int8");
+    assert_eq!(report["bytes_total"], 544_671_308u64);
+    assert_eq!(report["bytes_to_fetch"], 544_671_308u64);
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 8);
+    assert!(files.iter().all(|f| f["present"] == false));
+    assert_eq!(report["onnxruntime"]["loads"], false);
+    let plain = sandbox.run(&["models"]);
+    assert!(!plain.status.success());
+    let shown = text(&plain.stdout);
+    assert!(shown.contains("engine in config.toml: local"), "{shown}");
+    assert!(shown.contains("oliv models download"), "{shown}");
+    assert!(shown.contains("encoder5.int8.onnx"), "{shown}");
+
+    let health = sandbox.run(&["health"]);
+    assert!(!health.status.success());
+    assert!(text(&health.stderr).contains("oliv models download"));
+
+    // A kept recording stays kept, and nothing is written to history.
+    let file = sandbox.pending("1.wav");
+    let retry = sandbox.run(&["retry"]);
+    assert!(!retry.status.success());
+    let error = text(&retry.stderr);
+    assert!(
+        error.contains("oliv models download") && error.contains("still pending"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&file).unwrap(), silence());
+    assert!(sandbox.history().is_empty());
+
+    let verify = sandbox.run(&["models", "verify"]);
+    assert!(!verify.status.success());
+    assert!(text(&verify.stdout).contains("not downloaded"));
+    assert!(!sandbox.run(&["models", "bogus"]).status.success());
+}
+
+#[test]
+fn local_mode_sends_nothing_to_a_configured_server() {
+    let sandbox = Sandbox::new();
+    // No text in the reply: a single retried text would go to the clipboard.
+    let mock = Mock::success(&[json!({"ok":true,"final":"","no_speech":true})]);
+    sandbox.config(&format!(
+        "[engine]\nmode = \"local\"\n[server]\nurl = \"{}\"\ntoken = \"ci-synthetic-token\"\n",
+        mock.url
+    ));
+    let file = sandbox.pending("1.wav");
+    assert!(!sandbox.run(&["retry"]).status.success());
+    assert!(!sandbox.run(&["health"]).status.success());
+    assert!(file.exists());
+    assert!(mock.requests.lock().unwrap().is_empty());
+    // The same file with the engine switched: the server is asked.
+    sandbox.config(&format!(
+        "[engine]\nmode = \"server\"\n[server]\nurl = \"{}\"\ntoken = \"ci-synthetic-token\"\n",
+        mock.url
+    ));
+    assert_success(&sandbox.run(&["retry"]));
+    assert_eq!(mock.requests.lock().unwrap().len(), 1);
+    assert!(!file.exists());
+}
+
+#[test]
+fn transcribe_reads_wav_files_and_refuses_the_rest() {
+    let sandbox = Sandbox::new();
+    let usage = sandbox.run(&["transcribe"]);
+    assert!(!usage.status.success());
+    assert!(text(&usage.stderr).contains("usage: oliv transcribe"));
+    let missing = sandbox.run(&["transcribe", "no such file.wav"]);
+    assert!(!missing.status.success());
+    let not_wav = sandbox.0.join("notes.wav");
+    fs::write(&not_wav, "not audio").unwrap();
+    let out = sandbox.run(&["transcribe", not_wav.to_str().unwrap()]);
+    assert!(text(&out.stderr).contains("not a WAV file"));
+    // 44.1 kHz is refused with the way to convert it, not resampled silently.
+    let mut cd = silence();
+    cd[24..28].copy_from_slice(&44_100u32.to_le_bytes());
+    let cd_wav = sandbox.0.join("cd.wav");
+    fs::write(&cd_wav, cd).unwrap();
+    let out = sandbox.run(&["transcribe", cd_wav.to_str().unwrap()]);
+    assert!(text(&out.stderr).contains("16000 Hz"));
+    // A good file with no model: the missing download is named, in any mode.
+    let good = sandbox.0.join("good.wav");
+    fs::write(&good, silence()).unwrap();
+    let out = sandbox.run(&["transcribe", good.to_str().unwrap(), "--json"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(text(&out.stderr).contains("oliv models download"));
+}
+
+#[test]
+fn model_download_refusals_are_reported_and_leave_nothing_half_named() {
+    let sandbox = Sandbox::new();
+    // A mirror that has none of the pinned files.
+    let mock = Mock::new(vec![(404, String::new())], Duration::ZERO);
+    let mut cmd = sandbox.command(&["models", "download"]);
+    cmd.env("HF_ENDPOINT", &mock.url);
+    let out = finish(cmd.spawn().unwrap());
+    assert!(!out.status.success());
+    let said = text(&out.stderr);
+    assert!(said.contains("CC BY-SA 4.0"), "{said}");
+    assert!(said.contains("README.md"), "{said}");
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let head = requests[0].0.to_ascii_lowercase();
+    assert!(
+        head.starts_with(
+            "get /pythainlp/pythaiasr-visai-openspeech-offline-flash-preview-onnx/resolve/"
+        ),
+        "{head}"
+    );
+    assert!(head.contains("range: bytes=0-"), "{head}");
+    assert!(!head.contains("authorization"), "{head}");
+    assert!(!sandbox.run(&["models", "--json"]).status.success());
+}
+
+/// Where the real model is, for the tests below. They are ignored unless
+/// asked for, and then need `OLIV_TEST_MODELS_DIR` (a folder `oliv models
+/// download` filled) and `OLIV_TEST_ONNXRUNTIME` (the ONNX Runtime library):
+///
+/// ```text
+/// cargo test --test cli_workflow on_device_ -- --ignored --test-threads=1
+/// ```
+fn on_device(sandbox: &Sandbox, args: &[&str]) -> Output {
+    let models = std::env::var_os("OLIV_TEST_MODELS_DIR").expect("OLIV_TEST_MODELS_DIR");
+    let library = std::env::var_os("OLIV_TEST_ONNXRUNTIME").expect("OLIV_TEST_ONNXRUNTIME");
+    let mut cmd = sandbox.command(args);
+    cmd.env("OLIV_MODELS_DIR", models)
+        .env("OLIV_ONNXRUNTIME_DYLIB", library);
+    // A cold model load from disk in a debug build can take a while.
+    finish_within(cmd.spawn().unwrap(), Duration::from_secs(300))
+}
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+const CLIP: &str = "fleurs-th-15912532957086827000.wav";
+
+fn expected(name: &str) -> String {
+    fs::read_to_string(fixture(name))
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+#[ignore = "needs the downloaded speech model and ONNX Runtime"]
+fn on_device_transcribe_gives_the_expected_text() {
+    let sandbox = Sandbox::new();
+    let clip = fixture(CLIP);
+    assert_success(&on_device(&sandbox, &["models"]));
+    assert_success(&on_device(&sandbox, &["health"]));
+    let plain = on_device(&sandbox, &["transcribe", clip.to_str().unwrap()]);
+    assert_success(&plain);
+    assert_eq!(
+        text(&plain.stdout).trim_end(),
+        expected("fleurs-th-15912532957086827000.txt")
+    );
+    let json_out = on_device(&sandbox, &["transcribe", clip.to_str().unwrap(), "--json"]);
+    assert_success(&json_out);
+    let report: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    eprintln!("{report}");
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["engine"], "openspeech-int8");
+    assert_eq!(report["audio_s"], 7.68);
+    assert_eq!(
+        report["raw"],
+        expected("fleurs-th-15912532957086827000.raw.txt")
+    );
+    assert_eq!(
+        report["final"],
+        expected("fleurs-th-15912532957086827000.txt")
+    );
+    assert_eq!(report["no_speech"], false);
+    assert_eq!(report["llm_ran"], false);
+    assert!(report["cleanup_error"].is_null());
+    assert!(report["threads"].as_u64().unwrap() >= 1);
+    // Options come from config.toml: with number formatting off the words stay.
+    sandbox.config("[dictate]\nthai_format = false\n");
+    let words = on_device(&sandbox, &["transcribe", clip.to_str().unwrap()]);
+    assert_success(&words);
+    assert_eq!(
+        text(&words.stdout).trim_end(),
+        expected("fleurs-th-15912532957086827000.raw.txt")
+    );
+    // Silence is recognised before the model is asked.
+    let quiet = sandbox.0.join("quiet.wav");
+    fs::write(&quiet, silence()).unwrap();
+    let out = on_device(&sandbox, &["transcribe", quiet.to_str().unwrap(), "--json"]);
+    assert_success(&out);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["no_speech"], true);
+    assert_eq!(report["gate_reason"], "silent");
+}
+
+#[test]
+#[ignore = "needs the downloaded speech model and ONNX Runtime"]
+fn on_device_retry_turns_kept_recordings_into_text() {
+    let sandbox = Sandbox::new();
+    let clip = fs::read(fixture(CLIP)).unwrap();
+    // Two recordings (so nothing is copied to the clipboard) and one silence.
+    for name in ["20261003-120000-000.wav", "20261003-120002-000.wav"] {
+        fs::write(sandbox.0.join("state/oliv/pending").join(name), &clip).unwrap();
+    }
+    sandbox.pending("20261003-120001-000.wav");
+    let out = on_device(&sandbox, &["retry"]);
+    assert_success(&out);
+    let line = expected("fleurs-th-15912532957086827000.txt");
+    assert_eq!(text(&out.stdout), format!("{line}\n{line}\n"));
+    assert!(text(&out.stderr).contains("ไม่ได้ยินเสียงพูด"));
+    assert_eq!(
+        fs::read_dir(sandbox.0.join("state/oliv/pending"))
+            .unwrap()
+            .count(),
+        0
+    );
+    let history = sandbox.history();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0]["source"], "retry");
+    assert_eq!(history[0]["final"], line);
+    assert_eq!(history[0]["audio_s"], 7.68);
+    assert_eq!(history[0]["pasted"], false);
+    assert_eq!(history[0]["llm_ran"], false);
+    assert_eq!(history[1]["no_speech"], true);
+    assert_eq!(history[2]["final"], line);
+    let last = sandbox.run(&["last"]);
+    assert_eq!(text(&last.stdout).trim_end(), line);
 }
