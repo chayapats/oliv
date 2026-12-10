@@ -1221,6 +1221,7 @@ dependencies = [
  "oliv-openspeech",
  "oliv-text",
  "ring",
+ "serde_json",
  "ureq",
  "windows-sys 0.61.2",
 ]

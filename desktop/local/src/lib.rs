@@ -9,9 +9,11 @@
 //! - [`runtime`]: where the ONNX Runtime library is and whether it is the pinned one
 //! - [`engine`]: the loaded model
 //! - [`dictate`]: audio to finished text
+//! - [`cleanup`]: an optional language model for the cleanup step, on this computer
 //! - [`wav`]: reading a WAV file for `oliv transcribe`
 //! - [`threads`], [`memory`]: how many threads a run gets, how much memory it took
 
+pub mod cleanup;
 pub mod dictate;
 pub mod engine;
 pub mod memory;

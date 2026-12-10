@@ -10,6 +10,7 @@ license = "MIT"
 oliv-openspeech = { path = "../../rust/crates/oliv-openspeech" }
 oliv-text = { path = "../../rust/crates/oliv-text" }
 ring = "0.17"
+serde_json = "1"
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]

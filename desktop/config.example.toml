@@ -12,9 +12,15 @@ mode = "local"
 [local]
 # Threads the speech model uses. 0 picks from this computer's processor cores.
 threads = 0
-# The model (about 2 GB of memory) is unloaded after this many minutes without
-# a dictation and loads again at the next key press. 0 keeps it loaded.
+# The model (about 650 MB of memory) is unloaded after this many minutes
+# without a dictation and loads again at the next key press. 0 keeps it loaded.
 unload_after_minutes = 15
+# Optional: a language model for the clean-up step, as a llama.cpp server that
+# you run on this computer (the README says how). Only an address on this
+# computer is accepted. Without it, or while it does not answer within the
+# timeout (1..120 seconds; default 15), OLIV's text rules do the clean-up.
+# cleanup_url = "http://127.0.0.1:8080"
+# cleanup_timeout_seconds = 15
 
 # To dictate through your own self-hosted OLIV server (oliv-api) instead:
 # remove the "# " from the lines below, fill them in, and set mode = "server".

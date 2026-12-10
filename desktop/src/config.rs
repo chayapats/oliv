@@ -53,22 +53,35 @@ impl std::fmt::Debug for Server {
 }
 
 /// `[local]`: the on-device engine.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Local {
     /// Threads per model run; 0 picks from this computer's cores.
     pub threads: usize,
     /// The model leaves memory after this long without a dictation and loads
     /// again at the next key press; zero keeps it loaded.
     pub unload_after: Duration,
+    /// A language model for the cleanup step, when the user runs one.
+    pub cleanup: Option<CleanupModel>,
+}
+
+/// `[local] cleanup_url`: a llama.cpp server on this computer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CleanupModel {
+    /// `http://<loopback address>:<port>`, already checked.
+    pub url: String,
+    /// The longest one answer may take before the rules' text is used.
+    pub timeout: Duration,
 }
 
 pub const DEFAULT_UNLOAD_MINUTES: u64 = 15;
+pub const DEFAULT_CLEANUP_SECONDS: u64 = 15;
 
 impl Default for Local {
     fn default() -> Self {
         Local {
             threads: 0,
             unload_after: Duration::from_secs(DEFAULT_UNLOAD_MINUTES * 60),
+            cleanup: None,
         }
     }
 }
@@ -239,7 +252,16 @@ fn local(local: Option<&Table>) -> Result<Local, String> {
     let Some(local) = local else {
         return Ok(out);
     };
-    known(local, "local", &["threads", "unload_after_minutes"])?;
+    known(
+        local,
+        "local",
+        &[
+            "threads",
+            "unload_after_minutes",
+            "cleanup_url",
+            "cleanup_timeout_seconds",
+        ],
+    )?;
     match local.get("threads") {
         None => {}
         Some(Value::Integer(n)) if (0..=64).contains(n) => out.threads = *n as usize,
@@ -254,6 +276,28 @@ fn local(local: Option<&Table>) -> Result<Local, String> {
             return Err(
                 "local.unload_after_minutes must be whole minutes, 0 (never) to 1440".into(),
             );
+        }
+    }
+    let timeout = match local.get("cleanup_timeout_seconds") {
+        None => DEFAULT_CLEANUP_SECONDS,
+        Some(Value::Integer(n)) if (1..=120).contains(n) => *n as u64,
+        Some(_) => {
+            return Err("local.cleanup_timeout_seconds must be whole seconds, 1 to 120".into());
+        }
+    };
+    match local.get("cleanup_url") {
+        None => {}
+        // An empty address is the same as none.
+        Some(Value::String(url)) if url.trim().is_empty() => {}
+        Some(Value::String(url)) => {
+            out.cleanup = Some(CleanupModel {
+                url: oliv_local::cleanup::loopback(url)
+                    .map_err(|e| format!("local.cleanup_url: {e}"))?,
+                timeout: Duration::from_secs(timeout),
+            });
+        }
+        Some(_) => {
+            return Err("local.cleanup_url must be text like \"http://127.0.0.1:8080\"".into());
         }
     }
     Ok(out)
@@ -432,6 +476,50 @@ mod tests {
         ] {
             assert!(parse(&format!("[local]\n{bad}\n")).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_cleanup_model_must_be_on_this_computer() {
+        let c = parse("[local]\ncleanup_url = \"http://localhost:8080/\"\n").unwrap();
+        assert_eq!(
+            c.local.cleanup,
+            Some(CleanupModel {
+                url: "http://127.0.0.1:8080".into(),
+                timeout: Duration::from_secs(DEFAULT_CLEANUP_SECONDS),
+            })
+        );
+        let c = parse(
+            "[local]\ncleanup_url = \"http://127.0.0.1:9000\"\ncleanup_timeout_seconds = 40\n",
+        )
+        .unwrap();
+        assert_eq!(c.local.cleanup.unwrap().timeout, Duration::from_secs(40));
+        // Not set, or left empty: the rules alone.
+        for none in [
+            "",
+            "cleanup_url = \"\"",
+            "cleanup_url = \"  \"",
+            "cleanup_timeout_seconds = 5",
+        ] {
+            let c = parse(&format!("[local]\n{none}\n")).unwrap();
+            assert_eq!(c.local.cleanup, None, "{none}");
+        }
+        for bad in [
+            "cleanup_url = \"https://127.0.0.1:8080\"",
+            "cleanup_url = \"http://192.168.1.10:8080\"",
+            "cleanup_url = \"http://example.com:8080\"",
+            "cleanup_url = \"http://127.0.0.1:8080/v1/chat/completions\"",
+            "cleanup_url = 8080",
+            "cleanup_timeout_seconds = 0",
+            "cleanup_timeout_seconds = 121",
+            "cleanup_timeout_seconds = \"15\"",
+        ] {
+            assert!(parse(&format!("[local]\n{bad}\n")).is_err(), "{bad}");
+        }
+        let error = parse("[local]\ncleanup_url = \"http://10.0.0.2:8080\"\n").unwrap_err();
+        assert!(
+            error.starts_with("local.cleanup_url:") && error.contains("on this computer"),
+            "{error}"
+        );
     }
 
     #[test]

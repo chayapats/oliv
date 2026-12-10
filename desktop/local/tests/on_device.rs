@@ -9,9 +9,16 @@
 //! ```
 //!
 //! The first fetches about 545 MB from Hugging Face (nothing when the folder
-//! already holds the files). The clip is a public recording; see
+//! already holds the files). The clips are public recordings; see
 //! `desktop/tests/fixtures/README.md`.
+//!
+//! With `OLIV_TEST_CLEANUP_URL=http://127.0.0.1:<port>` the second test also
+//! sends the clip that wants the cleanup model to a llama.cpp server running
+//! Gemma there, and prints how long the answer took.
 
+use std::time::Duration;
+
+use oliv_local::cleanup::{LlamaServer, Llm};
 use oliv_local::dictate::{Settings, dictate};
 use oliv_local::engine::{self, Engine};
 use oliv_local::models::{self, Store};
@@ -21,6 +28,24 @@ const CLIP: &[u8] = include_bytes!("../../tests/fixtures/fleurs-th-1591253295708
 const RAW: &str = include_str!("../../tests/fixtures/fleurs-th-15912532957086827000.raw.txt");
 /// What the clip becomes with every `[dictate]` pass on (the client's defaults).
 const EXPECTED: &str = include_str!("../../tests/fixtures/fleurs-th-15912532957086827000.txt");
+
+/// A second recording, with a name the model writes in Thai letters: the text
+/// pipeline's gate sends this one to the cleanup model when there is one.
+const NAME_CLIP: &[u8] = include_bytes!("../../tests/fixtures/fleurs-th-3850102446793561623.wav");
+const NAME_RAW: &str = include_str!("../../tests/fixtures/fleurs-th-3850102446793561623.raw.txt");
+/// What the rules alone make of it.
+const NAME_EXPECTED: &str = include_str!("../../tests/fixtures/fleurs-th-3850102446793561623.txt");
+
+/// A cleanup model that writes the name in English and changes nothing else.
+struct WritesTheName;
+impl Llm for WritesTheName {
+    fn generate(
+        &self,
+        request: &oliv_pipeline::llm::Request,
+    ) -> Result<String, oliv_pipeline::llm::LlmError> {
+        Ok(request.text.replace("กิ๊ฟสัน", "Gibson"))
+    }
+}
 
 fn store() -> Store {
     assert!(
@@ -94,8 +119,53 @@ fn the_public_clip_becomes_the_expected_text() {
     // Silence never reaches the model.
     let silent = dictate(&mut engine, &vec![0.0; 16_000], &settings, None).unwrap();
     assert!(silent.no_speech && silent.final_text.is_empty());
+
+    // The recording with a name in it: the rules alone, then a cleanup model.
+    let name_samples = oliv_local::wav::decode(NAME_CLIP).unwrap();
+    assert_eq!(name_samples.len(), 118_080);
+    let rules = dictate(&mut engine, &name_samples, &settings, None).unwrap();
+    eprintln!("name clip raw:   {}", rules.raw);
+    eprintln!("name clip final: {}", rules.final_text);
+    eprintln!(
+        "name clip: stt {:.2}s, gate {}, flag {}",
+        rules.t_stt, rules.gate_reason, rules.guardrail_flag
+    );
+    let helped = dictate(&mut engine, &name_samples, &settings, Some(&WritesTheName)).unwrap();
+    eprintln!("name clip with a cleanup model: {}", helped.final_text);
+    let measured = std::env::var("OLIV_TEST_CLEANUP_URL").ok().map(|url| {
+        let gemma = LlamaServer::new(&url, Duration::from_secs(120)).unwrap();
+        assert!(gemma.healthy(), "no llama.cpp server answers at {url}");
+        let mut answers = Vec::new();
+        for run in 1..=4 {
+            let d = dictate(&mut engine, &name_samples, &settings, Some(&gemma)).unwrap();
+            eprintln!(
+                "llama.cpp run {run}: cleanup {:.2}s, flag {}, error {:?}: {}",
+                d.t_cleanup, d.guardrail_flag, d.cleanup_error, d.final_text
+            );
+            answers.push(d);
+        }
+        answers
+    });
     drop(engine);
     engine::shutdown();
+
     assert_eq!(first.raw, RAW.trim_end());
     assert_eq!(first.final_text, EXPECTED.trim_end());
+    assert_eq!(rules.raw, NAME_RAW.trim_end());
+    assert_eq!(rules.final_text, NAME_EXPECTED.trim_end());
+    // Without a model the gate's wish is on record and the rules' text stands.
+    assert_eq!(rules.guardrail_flag, "rules");
+    assert!(!rules.llm_ran && rules.cleanup_error.is_none());
+    assert!(rules.final_text.contains("กิ๊ฟสัน"));
+    // With one, its answer is what gets typed.
+    assert!(helped.llm_ran && helped.cleanup_error.is_none());
+    assert_eq!(helped.guardrail_flag, "ok");
+    assert_eq!(
+        helped.final_text,
+        "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาลทว่าหลังจากนั้นไม่นานก็เสียชีวิต"
+    );
+    for d in measured.unwrap_or_default() {
+        assert!(d.llm_ran && d.cleanup_error.is_none(), "{d:?}");
+        assert!(d.final_text.contains("Gibson"), "{}", d.final_text);
+    }
 }

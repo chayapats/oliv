@@ -6,6 +6,7 @@ use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use oliv_local::cleanup::{LlamaServer, Llm};
 use oliv_local::dictate::{Dictation, Settings};
 use oliv_local::engine::{Engine, LoadError};
 use oliv_local::models::{Problem, Progress, Store};
@@ -39,6 +40,14 @@ pub fn settings(cfg: &Config) -> Settings {
         vocabulary: cfg.vocabulary.clone(),
         replacements: cfg.replacements.clone(),
     }
+}
+
+/// The language model of `[local] cleanup_url`, when one is set. Without
+/// one, or while it does not answer, the text pipeline's rules do the work.
+fn cleanup_model(cfg: &Config) -> Option<LlamaServer> {
+    let model = cfg.local.cleanup.as_ref()?;
+    // The address was checked when the config was read.
+    LlamaServer::new(&model.url, model.timeout).ok()
 }
 
 fn reply(d: Dictation) -> Reply {
@@ -208,8 +217,10 @@ impl Local {
         let samples = oliv_local::wav::decode(wav)
             .map_err(|e| failure(e, "รูปแบบเสียงไม่ถูกต้อง เก็บเสียงไว้แล้ว"))?;
         let settings = settings(cfg);
+        let model = cleanup_model(cfg);
+        let llm = model.as_ref().map(|m| m as &dyn Llm);
         let engine = self.load(cfg).map_err(|e| load_failure(&e))?;
-        oliv_local::dictate::dictate(engine, &samples, &settings, None)
+        oliv_local::dictate::dictate(engine, &samples, &settings, llm)
             .map(reply)
             .map_err(|e| failure(e, "แปลงเสียงไม่สำเร็จ เก็บเสียงแล้ว ลอง oliv retry"))
     }
@@ -340,6 +351,12 @@ fn models_status(json_out: bool) -> Result<(), String> {
     let missing = store.missing();
     let load_problem = runtime_load_problem(&state);
     let ready = missing.is_empty() && runtime_usable(&state) && load_problem.is_none();
+    // The optional cleanup model: where it is and whether it answers now.
+    let cleanup = config::load().ok().and_then(|cfg| {
+        let url = cfg.local.cleanup.as_ref()?.url.clone();
+        let answers = cleanup_model(&cfg).is_some_and(|model| model.healthy());
+        Some((url, answers))
+    });
     if json_out {
         let files: Vec<Value> = store
             .files()
@@ -364,6 +381,9 @@ fn models_status(json_out: bool) -> Result<(), String> {
                     "state": runtime_line(&state),
                     "loads": runtime_usable(&state) && load_problem.is_none(),
                     "problem": load_problem},
+                "cleanup_model": cleanup.as_ref().map(|(url, answers)| {
+                    json!({"url": url, "answers": answers})
+                }),
             })
         );
     } else {
@@ -394,6 +414,13 @@ fn models_status(json_out: bool) -> Result<(), String> {
             Some(problem) => println!("  does not load: {problem}"),
             None if runtime_usable(&state) => println!("  loads"),
             None => {}
+        }
+        match &cleanup {
+            Some((url, true)) => println!("cleanup model: {url}\n  answers"),
+            Some((url, false)) => println!(
+                "cleanup model: {url}\n  does not answer (the text rules are used until it does)"
+            ),
+            None => println!("cleanup model: none (text rules only)"),
         }
     }
     if ready {
@@ -501,7 +528,9 @@ pub fn transcribe(args: &[String]) -> Result<(), String> {
     let result = (|| {
         let engine = local.load(&cfg).map_err(|e| e.to_string())?;
         let (threads, t_load) = (engine.threads, engine.load_seconds);
-        let d = oliv_local::dictate::dictate(engine, &samples, &settings(&cfg), None)?;
+        let model = cleanup_model(&cfg);
+        let llm = model.as_ref().map(|m| m as &dyn Llm);
+        let d = oliv_local::dictate::dictate(engine, &samples, &settings(&cfg), llm)?;
         Ok::<_, String>((d, threads, t_load))
     })();
     // The model goes before ONNX Runtime does, and both before the process.

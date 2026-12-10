@@ -895,6 +895,67 @@ fn model_download_refusals_are_reported_and_leave_nothing_half_named() {
     assert!(!sandbox.run(&["models", "--json"]).status.success());
 }
 
+#[test]
+fn the_cleanup_model_setting_is_checked_and_reported() {
+    let sandbox = Sandbox::new();
+    // Stands in for a llama.cpp server on this computer: answers its health check.
+    let llama = Mock::success(&[json!({"status": "ok"})]);
+    sandbox.config(&format!(
+        "[local]\ncleanup_url = \"{}/\"\ncleanup_timeout_seconds = 20\n",
+        llama.url
+    ));
+    let status = sandbox.run(&["models", "--json"]);
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["cleanup_model"]["url"], llama.url);
+    assert_eq!(report["cleanup_model"]["answers"], true);
+    {
+        let requests = llama.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0].0.starts_with("GET /health HTTP/1.1\r\n"),
+            "{:?}",
+            requests[0].0
+        );
+    }
+    // Not running: said so, and the rest of the report stays as it was.
+    let url = llama.url.clone();
+    drop(llama);
+    let shown = text(&sandbox.run(&["models"]).stdout);
+    assert!(shown.contains(&format!("cleanup model: {url}")), "{shown}");
+    assert!(shown.contains("does not answer"), "{shown}");
+    assert!(shown.contains("oliv models download"), "{shown}");
+
+    // No setting: the text rules alone.
+    sandbox.config("");
+    let status = sandbox.run(&["models", "--json"]);
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(report["cleanup_model"].is_null());
+    let shown = text(&sandbox.run(&["models"]).stdout);
+    assert!(shown.contains("cleanup model: none"), "{shown}");
+
+    // Another computer is refused when the config is read, before any audio
+    // or text is handled, and a kept recording stays kept.
+    let file = sandbox.pending("1.wav");
+    for elsewhere in [
+        "http://192.168.1.20:8080",
+        "https://127.0.0.1:8080",
+        "http://example.com:8080",
+    ] {
+        sandbox.config(&format!("[local]\ncleanup_url = \"{elsewhere}\"\n"));
+        for command in ["retry", "health"] {
+            let out = sandbox.run(&[command]);
+            assert!(!out.status.success(), "{elsewhere} {command}");
+            let error = text(&out.stderr);
+            assert!(
+                error.contains("local.cleanup_url") && error.contains("on this computer"),
+                "{elsewhere} {command}: {error}"
+            );
+        }
+    }
+    assert_eq!(fs::read(&file).unwrap(), silence());
+    assert!(sandbox.history().is_empty());
+}
+
 /// Where the real model is, for the tests below. They are ignored unless
 /// asked for, and then need `OLIV_TEST_MODELS_DIR` (a folder `oliv models
 /// download` filled) and `OLIV_TEST_ONNXRUNTIME` (the ONNX Runtime library):
@@ -919,6 +980,8 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 const CLIP: &str = "fleurs-th-15912532957086827000.wav";
+/// The recording whose text wants a cleanup model (a name in Thai letters).
+const NAME_CLIP: &str = "fleurs-th-3850102446793561623.wav";
 
 fn expected(name: &str) -> String {
     fs::read_to_string(fixture(name))
@@ -978,6 +1041,90 @@ fn on_device_transcribe_gives_the_expected_text() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["no_speech"], true);
     assert_eq!(report["gate_reason"], "silent");
+}
+
+#[test]
+#[ignore = "needs the downloaded speech model and ONNX Runtime"]
+fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
+    let sandbox = Sandbox::new();
+    let clip = fixture(NAME_CLIP);
+    let rules_text = expected("fleurs-th-3850102446793561623.txt");
+    let transcribe = |sandbox: &Sandbox| {
+        let out = on_device(sandbox, &["transcribe", clip.to_str().unwrap(), "--json"]);
+        assert_success(&out);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+
+    // No cleanup model: the rules' text, and the gate's wish on record.
+    let report = transcribe(&sandbox);
+    assert_eq!(
+        report["raw"],
+        expected("fleurs-th-3850102446793561623.raw.txt")
+    );
+    assert_eq!(report["final"], rules_text);
+    assert_eq!(report["gate_reason"], "suspect-tokens");
+    assert_eq!(report["guardrail_flag"], "rules");
+    assert_eq!(report["llm_ran"], false);
+    assert!(report["cleanup_error"].is_null());
+
+    // A llama.cpp server on this computer answers: one request, its text typed.
+    let answer = "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาล ทว่าหลังจากนั้นไม่นานก็เสียชีวิต";
+    let llama = Mock::success(&[json!({"choices": [{"finish_reason": "stop",
+        "message": {"role": "assistant", "content": answer}}]})]);
+    sandbox.config(&format!("[local]\ncleanup_url = \"{}\"\n", llama.url));
+    let report = transcribe(&sandbox);
+    assert_eq!(report["llm_ran"], true, "{report}");
+    assert_eq!(report["guardrail_flag"], "ok", "{report}");
+    assert!(report["cleanup_error"].is_null(), "{report}");
+    assert_eq!(
+        report["final"],
+        "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาลทว่าหลังจากนั้นไม่นานก็เสียชีวิต"
+    );
+    {
+        let requests = llama.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let (headers, body) = &requests[0];
+        assert!(
+            headers.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+            "{headers}"
+        );
+        // Only the text goes to the model, never audio, and no key.
+        assert!(
+            !headers.to_lowercase().contains("authorization"),
+            "{headers}"
+        );
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        let content = body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            content.contains("กิ๊ฟสัน") && content.ends_with("\nOUT: "),
+            "{content}"
+        );
+        assert_eq!(body["temperature"], 0);
+    }
+
+    // The server stopped: the rules' text again, and why.
+    drop(llama);
+    let report = transcribe(&sandbox);
+    assert_eq!(report["final"], rules_text);
+    assert_eq!(report["guardrail_flag"], "llmError->dict");
+    assert!(
+        report["cleanup_error"]
+            .as_str()
+            .unwrap()
+            .contains("not reachable"),
+        "{report}"
+    );
+
+    // A recording the rules finish on their own never asks the model.
+    let quiet = Mock::success(&[]);
+    sandbox.config(&format!("[local]\ncleanup_url = \"{}\"\n", quiet.url));
+    let out = on_device(&sandbox, &["transcribe", fixture(CLIP).to_str().unwrap()]);
+    assert_success(&out);
+    assert_eq!(
+        text(&out.stdout).trim_end(),
+        expected("fleurs-th-15912532957086827000.txt")
+    );
+    assert!(quiet.requests.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -1,24 +1,36 @@
 # Test recordings
 
-`fleurs-th-15912532957086827000.wav` is one public recording of read Thai
-(7.68 seconds, a sentence with numbers and an English name), used to check
-that on-device dictation gives the same text on every platform.
+Two public recordings of read Thai, used to check that on-device dictation
+gives the same text on every platform:
 
-- Source: FLEURS, Thai (`th_th`), test split, recording `15912532957086827000`
-  — Conneau et al., "FLEURS: Few-shot Learning Evaluation of Universal
-  Representations of Speech", 2022. <https://huggingface.co/datasets/google/fleurs>
+- `fleurs-th-15912532957086827000.wav` (7.68 seconds): a sentence with numbers
+  and an English name. The text rules finish it on their own.
+- `fleurs-th-3850102446793561623.wav` (7.38 seconds): a sentence with a
+  foreign name that the speech model writes in Thai letters. The text
+  pipeline would hand this one to a cleanup language model; the tests use it
+  to check both ways, with and without one.
+
+About both:
+
+- Source: FLEURS, Thai (`th_th`), test split, recordings
+  `15912532957086827000` and `3850102446793561623` — Conneau et al., "FLEURS:
+  Few-shot Learning Evaluation of Universal Representations of Speech", 2022.
+  <https://huggingface.co/datasets/google/fleurs>
 - Licence: Creative Commons Attribution 4.0 (CC BY 4.0),
-  <https://creativecommons.org/licenses/by/4.0/>. This file keeps that
-  licence; OLIV's MIT licence does not apply to it.
+  <https://creativecommons.org/licenses/by/4.0/>. These files keep that
+  licence; OLIV's MIT licence does not apply to them.
 - Change made: converted from 32-bit float to 16-bit PCM (still mono, 16 kHz),
   the format the client records in.
 
-Beside it:
+Beside each:
 
-- `fleurs-th-15912532957086827000.raw.txt`: what VISAI OpenSpeech int8 hears
-  in it (the same text OLIV's Mac app gets for this file).
-- `fleurs-th-15912532957086827000.txt`: what `oliv transcribe` prints for it
-  with the default `[dictate]` options (numbers written as digits).
+- `<name>.raw.txt`: what VISAI OpenSpeech int8 hears in it (the same text
+  OLIV's Mac app gets for the file).
+- `<name>.txt`: what `oliv transcribe` prints for it with the default
+  `[dictate]` options and no cleanup model (numbers written as digits, Thai
+  written without spaces).
 
-The speaker says "Dunlap broadside"; the model writes "Dunlap Broad Site".
-The files record what the model gives, not what was said.
+In the first, the speaker says "Dunlap broadside" and the model writes
+"Dunlap Broad Site". In the second, the name Gibson comes out as "กิ๊ฟสัน"
+unless a cleanup model writes it in English. The files record what the model
+gives, not what was said.
