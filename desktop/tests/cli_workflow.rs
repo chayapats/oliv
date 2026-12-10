@@ -69,6 +69,9 @@ impl Sandbox {
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.0.join("bin").display()),
             )
+            // Where a library would keep things of its own (see usage_stores).
+            .env("HOME", self.0.join("home"))
+            .env("XDG_CACHE_HOME", self.0.join("cache"))
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY");
         cmd.args(args)
@@ -1041,6 +1044,29 @@ fn on_device_transcribe_gives_the_expected_text() {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["no_speech"], true);
     assert_eq!(report["gate_reason"], "silent");
+    // ONNX Runtime's telemetry stayed off: no usage store in the sandbox's
+    // home and data folders, where the macOS and Linux builds would put one.
+    assert_eq!(usage_stores(&sandbox.0), Vec::<PathBuf>::new());
+}
+
+/// Folders of ONNX Runtime's usage store (`Microsoft/DeveloperTools/.onnxruntime`)
+/// anywhere under `root`.
+fn usage_stores(root: &std::path::Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if [".onnxruntime", "DeveloperTools"]
+                    .contains(&&*entry.file_name().to_string_lossy())
+                {
+                    found.push(entry.path());
+                }
+                folders.push(entry.path());
+            }
+        }
+    }
+    found
 }
 
 #[test]

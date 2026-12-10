@@ -12,6 +12,10 @@
 //! already holds the files). The clips are public recordings; see
 //! `desktop/tests/fixtures/README.md`.
 //!
+//! The engine loads only with ONNX Runtime's telemetry switched off, as the
+//! client's `main` does; the second test does the same, so run it on its own
+//! (a name filter, as above). The third test is for comparison only: see it.
+//!
 //! With `OLIV_TEST_CLEANUP_URL=http://127.0.0.1:<port>` the second test also
 //! sends the clip that wants the cleanup model to a llama.cpp server running
 //! Gemma there, and prints how long the answer took.
@@ -80,6 +84,9 @@ fn the_model_downloads_and_passes_its_checksums() {
 #[test]
 #[ignore = "needs the downloaded model (OLIV_MODELS_DIR) and ONNX Runtime"]
 fn the_public_clip_becomes_the_expected_text() {
+    // As the client's `main` does. SAFETY: run this test on its own (a filter
+    // or `--test-threads=1`), so no other test thread reads the environment.
+    unsafe { oliv_local::telemetry::switch_off() };
     let store = store();
     let samples = oliv_local::wav::decode(CLIP).unwrap();
     assert_eq!(samples.len(), 122_880);
@@ -168,4 +175,31 @@ fn the_public_clip_becomes_the_expected_text() {
         assert!(d.llm_ran && d.cleanup_error.is_none(), "{d:?}");
         assert!(d.final_text.contains("Gibson"), "{}", d.final_text);
     }
+}
+
+/// For comparison only: Microsoft's library started as the client must never
+/// start it, without the telemetry switch, so that CI can show what the
+/// library leaves in the user's folders then (see `oliv_local::telemetry`).
+/// It goes around the engine's check on purpose. Run it on its own process
+/// with `ORT_DISABLE_TELEMETRY` unset; it checks nothing about the text.
+#[test]
+#[ignore = "for comparison in CI: starts ONNX Runtime without the telemetry switch"]
+fn onnx_runtime_started_without_the_telemetry_switch() {
+    assert!(
+        !oliv_local::telemetry::switched_off(),
+        "unset ORT_DISABLE_TELEMETRY for this comparison"
+    );
+    let store = store();
+    let library = oliv_local::runtime::library_path().unwrap();
+    oliv_openspeech::init(&library).unwrap();
+    let mut model =
+        oliv_openspeech::Engine::load(&store.model_dir(), &store.tokenizer(), 2).unwrap();
+    let samples = oliv_local::wav::decode(CLIP).unwrap();
+    let heard = model
+        .transcribe(&samples, &oliv_openspeech::Options::default())
+        .unwrap();
+    eprintln!("without the switch: {}", heard.text.trim());
+    assert!(!heard.text.trim().is_empty());
+    drop(model);
+    oliv_openspeech::shutdown();
 }

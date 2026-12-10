@@ -7,6 +7,7 @@
 //!
 //! - [`models`]: which model files, where they are kept, fetching and checking them
 //! - [`runtime`]: where the ONNX Runtime library is and whether it is the pinned one
+//! - [`telemetry`]: ONNX Runtime's usage telemetry, switched off before it starts
 //! - [`engine`]: the loaded model
 //! - [`dictate`]: audio to finished text
 //! - [`cleanup`]: an optional language model for the cleanup step, on this computer
@@ -19,6 +20,7 @@ pub mod engine;
 pub mod memory;
 pub mod models;
 pub mod runtime;
+pub mod telemetry;
 pub mod threads;
 pub mod wav;
 

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::models::Store;
-use crate::runtime;
+use crate::{runtime, telemetry};
 
 /// Why the engine did not start, so the client can say what to do about it.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +19,9 @@ pub enum LoadError {
     Runtime(String),
     /// The model files did not load.
     Model(String),
+    /// ONNX Runtime's usage telemetry was not switched off before the library
+    /// would start ([`telemetry::switch_off`] was not called).
+    Telemetry,
 }
 
 impl std::fmt::Display for LoadError {
@@ -39,6 +42,11 @@ impl std::fmt::Display for LoadError {
                 write!(f, "{why}. {}, then start oliv again", runtime::load_hint())
             }
             LoadError::Model(why) => write!(f, "{why}. Check the files with `oliv models verify`"),
+            LoadError::Telemetry => write!(
+                f,
+                "ONNX Runtime is not loaded: its usage telemetry would not be switched off ({}=1 was not set when the program started)",
+                telemetry::SWITCH
+            ),
         }
     }
 }
@@ -52,8 +60,12 @@ pub struct Engine {
 /// Load ONNX Runtime itself, without a model: once per process, and a
 /// failure stays failed until the process is started again. `oliv models`
 /// and the installer use it to find out before the first dictation that the
-/// library does not load (on Windows: no Visual C++ runtime).
+/// library does not load (on Windows: no Visual C++ runtime). Refused, with
+/// the library untouched, unless [`telemetry::switch_off`] ran first.
 pub fn load_runtime() -> Result<PathBuf, LoadError> {
+    if !telemetry::switched_off() {
+        return Err(LoadError::Telemetry);
+    }
     let library = runtime::library_path().map_err(LoadError::Runtime)?;
     if !library.is_file() {
         return Err(LoadError::RuntimeMissing(library));
@@ -126,5 +138,18 @@ mod tests {
         assert!(broken.contains("start oliv again"), "{broken}");
         let model = LoadError::Model("OpenSpeech: bad graph".into()).to_string();
         assert!(model.contains("oliv models verify"), "{model}");
+        let telemetry = LoadError::Telemetry.to_string();
+        assert!(telemetry.contains("ORT_DISABLE_TELEMETRY=1"), "{telemetry}");
+    }
+
+    #[test]
+    fn the_library_is_not_loaded_while_its_telemetry_is_on() {
+        // One test owns the variable: tests in this binary run in parallel.
+        unsafe { std::env::remove_var(telemetry::SWITCH) };
+        assert_eq!(load_runtime(), Err(LoadError::Telemetry));
+        unsafe { std::env::set_var(telemetry::SWITCH, "0") };
+        assert_eq!(load_runtime(), Err(LoadError::Telemetry));
+        unsafe { telemetry::switch_off() };
+        assert!(telemetry::switched_off());
     }
 }

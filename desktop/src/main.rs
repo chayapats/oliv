@@ -284,6 +284,10 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn main() {
+    // First, while this is the only thread: ONNX Runtime reads the switch
+    // when it starts, and the engine refuses to load without it.
+    // SAFETY: no other thread exists yet.
+    unsafe { oliv_local::telemetry::switch_off() };
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
         eprintln!("oliv: {}", e.trim_end());

@@ -76,7 +76,7 @@ fn failure(message: String, notice: &'static str) -> Failure {
 fn load_failure(error: &LoadError) -> Failure {
     let notice = match error {
         LoadError::ModelMissing(_) => "ยังไม่มีโมเดลเสียง เก็บเสียงแล้ว รัน oliv models download",
-        LoadError::RuntimeMissing(_) | LoadError::Runtime(_) => {
+        LoadError::RuntimeMissing(_) | LoadError::Runtime(_) | LoadError::Telemetry => {
             "เปิด ONNX Runtime ไม่ได้ เก็บเสียงแล้ว ดู oliv models"
         }
         LoadError::Model(_) => "โหลดโมเดลเสียงไม่ได้ เก็บเสียงแล้ว รัน oliv models verify",

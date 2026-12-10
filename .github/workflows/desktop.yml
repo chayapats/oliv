@@ -152,6 +152,65 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'library on-device test failed' }
           cargo test --locked --test cli_workflow on_device_ -- --ignored --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'CLI on-device test failed' }
+      # ONNX Runtime's usage telemetry. Microsoft's macOS and Linux builds keep
+      # a usage store (Microsoft/DeveloperTools/.onnxruntime) unless
+      # ORT_DISABLE_TELEMETRY=1 is set when the library starts; the client
+      # sets it first thing in main. Here: a dictation by the client leaves no
+      # such folder in this Windows profile, what the library leaves when it is
+      # started without the switch (comparison test), and what both send to
+      # ONNX Runtime's event tracing provider (ETW, Microsoft.ML.ONNXRuntime).
+      - name: ONNX Runtime keeps no usage data (telemetry switch)
+        id: telemetry_switch
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          OLIV_MODELS_DIR: ${{ runner.temp }}\oliv-models
+          OLIV_ONNXRUNTIME_DYLIB: ${{ runner.temp }}\onnxruntime\onnxruntime.dll
+        run: |
+          $provider = '{3a26b1ff-7484-7484-7484-15261f42614d}'
+          $roots = @($env:LOCALAPPDATA, $env:APPDATA, $env:USERPROFILE, $env:ProgramData, $env:TEMP) |
+              Where-Object { $_ } | Select-Object -Unique
+          function Get-Stores {
+              foreach ($root in $roots) {
+                  Get-ChildItem -LiteralPath $root -Directory -Force -Recurse -Depth 5 -ErrorAction SilentlyContinue |
+                      Where-Object { $_.Name -in '.onnxruntime', 'DeveloperTools' } | ForEach-Object FullName
+              }
+          }
+          function Invoke-Traced([string]$Label, [scriptblock]$Run) {
+              $etl = Join-Path $env:RUNNER_TEMP "ort-$Label.etl"
+              logman start "ort-$Label" -p $provider 0xffffffffffffffff 0xff -o $etl -ets | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "logman could not start a trace session" }
+              try { & $Run } finally { logman stop "ort-$Label" -ets | Out-Null }
+              $xml = Join-Path $env:RUNNER_TEMP "ort-$Label.xml"
+              tracerpt $etl -o $xml -of XML -y | Out-Null
+              $text = if (Test-Path $xml) { Get-Content -Raw $xml } else { '' }
+              $events = [regex]::Matches($text, '(?s)<Event xmlns.*?</Event>')
+              $names = [regex]::Matches($text, '<Task>([^<]*)</Task>') | ForEach-Object { $_.Groups[1].Value }
+              "${Label}: $($events.Count) events from ONNX Runtime's trace provider"
+              $names | Group-Object | ForEach-Object { "  $($_.Name): $($_.Count)" }
+              $events | Select-Object -First 3 | ForEach-Object {
+                  $one = $_.Value -replace '\s+', ' '
+                  '  ' + $one.Substring(0, [Math]::Min(1500, $one.Length))
+              }
+          }
+          Remove-Item Env:ORT_DISABLE_TELEMETRY -ErrorAction SilentlyContinue
+          $before = @(Get-Stores)
+          "Before: $($before.Count) folders named .onnxruntime or DeveloperTools"; $before
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe'
+          $clip = Join-Path $env:GITHUB_WORKSPACE 'desktop\tests\fixtures\fleurs-th-15912532957086827000.wav'
+          Invoke-Traced client { & $exe transcribe $clip; if ($LASTEXITCODE -ne 0) { throw 'oliv transcribe failed' } }
+          $client = @(Get-Stores | Where-Object { $_ -notin $before })
+          "After the client: $($client.Count) new folders"; $client
+          # Built before the trace starts, so the trace holds the test's run only.
+          cargo test --locked -p oliv-local --test on_device --no-run
+          Invoke-Traced without-switch {
+              cargo test --locked -p oliv-local --test on_device onnx_runtime_started_without_the_telemetry_switch -- --ignored --nocapture
+              if ($LASTEXITCODE -ne 0) { throw 'comparison test failed' }
+          }
+          $control = @(Get-Stores | Where-Object { $_ -notin $before })
+          "After ONNX Runtime without the switch: $($control.Count) new folders"
+          foreach ($folder in $control) { $folder; Get-ChildItem -LiteralPath $folder -Force -Recurse | ForEach-Object { "  $($_.FullName) $($_.Length)" } }
+          if ($client.Count -ne 0) { throw 'a dictation by the client left an ONNX Runtime usage folder' }
       # Manual runs only: what the optional cleanup model costs on this runner.
       # llama.cpp's own Windows build (the release OLIV's server uses) runs
       # Gemma 4 E2B on the processor; the recording with a name in it goes
@@ -686,11 +745,13 @@ jobs:
           UNIT_OUTCOME: ${{ steps.unit_tests.outcome }}
           DESKTOP_OUTCOME: ${{ steps.desktop_tests.outcome }}
           ON_DEVICE_OUTCOME: ${{ steps.on_device_tests.outcome }}
+          TELEMETRY_OUTCOME: ${{ steps.telemetry_switch.outcome }}
           INSTALLED_OUTCOME: ${{ steps.installed_on_device.outcome }}
         run: |
           if ($env:UNIT_OUTCOME -ne 'success' -or $env:DESKTOP_OUTCOME -ne 'success' -or
-              $env:ON_DEVICE_OUTCOME -ne 'success' -or $env:INSTALLED_OUTCOME -ne 'success') {
-              throw "Native tests failed: unit=$env:UNIT_OUTCOME desktop=$env:DESKTOP_OUTCOME on-device=$env:ON_DEVICE_OUTCOME installed=$env:INSTALLED_OUTCOME"
+              $env:ON_DEVICE_OUTCOME -ne 'success' -or $env:TELEMETRY_OUTCOME -ne 'success' -or
+              $env:INSTALLED_OUTCOME -ne 'success') {
+              throw "Native tests failed: unit=$env:UNIT_OUTCOME desktop=$env:DESKTOP_OUTCOME on-device=$env:ON_DEVICE_OUTCOME telemetry=$env:TELEMETRY_OUTCOME installed=$env:INSTALLED_OUTCOME"
           }
       - name: Package
         run: |
@@ -782,3 +843,28 @@ jobs:
         run: |
           cargo test --locked -p oliv-local --test on_device the_public_clip -- --ignored --nocapture
           cargo test --locked --test cli_workflow on_device_ -- --ignored --nocapture --test-threads=1
+      # ONNX Runtime's usage telemetry: started without ORT_DISABLE_TELEMETRY=1
+      # (comparison test) Microsoft's Linux build keeps a usage store in the
+      # home folder; a dictation by the client, which sets the switch first
+      # thing in main, must leave none. Each run gets an empty home folder.
+      - name: ONNX Runtime keeps no usage data (telemetry switch)
+        timeout-minutes: 10
+        env:
+          OLIV_MODELS_DIR: ${{ runner.temp }}/oliv-models
+          OLIV_ONNXRUNTIME_DYLIB: ${{ runner.temp }}/onnxruntime/libonnxruntime.so
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          unset ORT_DISABLE_TELEMETRY
+          stores() { find "$1" -type d \( -name .onnxruntime -o -name DeveloperTools \) 2>/dev/null; }
+          as_home() { home="$1"; shift; mkdir -p "$home"; HOME="$home" XDG_CACHE_HOME= XDG_DATA_HOME= XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" "$@"; }
+          cargo build --locked
+          cargo test --locked -p oliv-local --test on_device --no-run
+          as_home "$RUNNER_TEMP/home-client" target/debug/oliv transcribe tests/fixtures/fleurs-th-15912532957086827000.wav
+          as_home "$RUNNER_TEMP/home-without-switch" cargo test --locked -p oliv-local --test on_device \
+            onnx_runtime_started_without_the_telemetry_switch -- --ignored --nocapture
+          echo "Without the switch:"; find "$RUNNER_TEMP/home-without-switch" -type f -printf '  %P %s bytes\n'
+          [ -n "$(stores "$RUNNER_TEMP/home-without-switch")" ] || echo "::notice::ONNX Runtime kept no usage store without the switch"
+          echo "The client:"; find "$RUNNER_TEMP/home-client" -type f -printf '  %P %s bytes\n'
+          if [ -n "$(stores "$RUNNER_TEMP/home-client")" ]; then
+            echo "::error::a dictation by the client left an ONNX Runtime usage folder"; exit 1
+          fi
