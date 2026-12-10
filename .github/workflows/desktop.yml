@@ -40,12 +40,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2022, windows-2025]
+        include:
+          - { runner: windows-2022, target: x86_64-pc-windows-msvc, arch: x64, ort_pin: 348c3d29d699 }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: x64, ort_pin: 348c3d29d699 }
+          # Windows 11 on Arm (free for public repositories): the native ARM64
+          # client with Microsoft's ARM64 ONNX Runtime, at real speed.
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64, ort_pin: d9db6113549a }
     # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
-      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
       RUSTFLAGS: '-C target-feature=+crt-static'
     defaults:
       run:
@@ -57,6 +62,17 @@ jobs:
           persist-credentials: false
       - name: Install Rust components
         run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+              # Not every runner image has Rust: rustup from rust-lang.org.
+              $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+              $init = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+              Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/$arch-pc-windows-msvc/rustup-init.exe" -OutFile $init
+              & $init -y --profile minimal --default-toolchain none --no-modify-path
+              if ($LASTEXITCODE -ne 0) { throw 'rustup-init failed' }
+              $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+              Add-Content -LiteralPath $env:GITHUB_PATH -Value $cargoBin
+              $env:PATH = "$cargoBin;$env:PATH"
+          }
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
           rustup default stable
@@ -84,7 +100,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}\onnxruntime
-          key: onnxruntime-win-x64-1.32.0-348c3d29d699
+          key: onnxruntime-win-${{ matrix.arch }}-1.32.0-${{ matrix.ort_pin }}
       - name: Restore the speech model (VISAI OpenSpeech int8, CC BY-SA 4.0)
         uses: actions/cache@v4
         with:
@@ -93,7 +109,7 @@ jobs:
       - name: Fetch ONNX Runtime and the speech model with the client's own tools
         timeout-minutes: 20
         run: |
-          $release = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release'
+          $release = Join-Path $env:GITHUB_WORKSPACE "desktop\target\$env:CARGO_BUILD_TARGET\release"
           $exe = Join-Path $release 'oliv.exe'
           $ort = Join-Path $env:RUNNER_TEMP 'onnxruntime'
           # The installer, as a user runs it from a source checkout, with
@@ -206,7 +222,7 @@ jobs:
           }
           $before = @(Get-Stores)
           "Before: $($before.Count) folders named .onnxruntime or DeveloperTools"; $before
-          $exe = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe'
+          $exe = Join-Path $env:GITHUB_WORKSPACE "desktop\target\$env:CARGO_BUILD_TARGET\release\oliv.exe"
           $clip = Join-Path $env:GITHUB_WORKSPACE 'desktop\tests\fixtures\fleurs-th-15912532957086827000.wav'
           Invoke-Traced client { & $exe transcribe $clip; if ($LASTEXITCODE -ne 0) { throw 'oliv transcribe failed' } }
           $client = @(Get-Stores | Where-Object { $_ -notin $before })
@@ -304,7 +320,7 @@ jobs:
           $install = Join-Path $sandbox ("Oliv user's " + $thai)
           $models = Join-Path $sandbox ('models ' + $thai)
           $cachedModels = Join-Path $env:RUNNER_TEMP 'oliv-models'
-          $sourceExe = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe'
+          $sourceExe = Join-Path $env:GITHUB_WORKSPACE "desktop\target\$env:CARGO_BUILD_TARGET\release\oliv.exe"
           $fixtures = Join-Path $env:GITHUB_WORKSPACE 'desktop\tests\fixtures'
           $utf8 = New-Object Text.UTF8Encoding($false)
           New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
@@ -453,7 +469,7 @@ jobs:
           $env:APPDATA = Join-Path $sandbox 'Roaming'
           $env:LOCALAPPDATA = Join-Path $sandbox 'Local'
           $install = Join-Path $env:LOCALAPPDATA 'Programs\Oliv'
-          $sourceExe = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe'
+          $sourceExe = Join-Path $env:GITHUB_WORKSPACE "desktop\target\$env:CARGO_BUILD_TARGET\release\oliv.exe"
           $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
           New-Item -ItemType Directory -Path $sandbox -Force | Out-Null
           function Read-SharedLog {
@@ -685,7 +701,7 @@ jobs:
           $env:APPDATA = Join-Path $sandbox 'Roaming'
           $env:LOCALAPPDATA = Join-Path $sandbox 'Local'
           $install = Join-Path $env:LOCALAPPDATA 'Programs\Oliv'
-          $sourceExe = Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe'
+          $sourceExe = Join-Path $env:GITHUB_WORKSPACE "desktop\target\$env:CARGO_BUILD_TARGET\release\oliv.exe"
           $runName = 'OlivWindows'
           $sentinelName = 'OlivCiSentinel-' + [Guid]::NewGuid().ToString('N')
           $runKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
@@ -778,7 +794,7 @@ jobs:
           try {
               New-Item -ItemType Directory -Path $work -Force | Out-Null
               # The package as a user unpacks it: oliv.exe, Microsoft's DLL, scripts.
-              Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe') $work
+              Copy-Item (Join-Path $env:GITHUB_WORKSPACE "desktop\target\$env:CARGO_BUILD_TARGET\release\oliv.exe") $work
               Copy-Item (Join-Path $env:RUNNER_TEMP 'onnxruntime\*') $work
               foreach ($file in @('deploy\install-client.ps1', 'deploy\uninstall-client.ps1', 'config.example.toml')) {
                   Copy-Item (Join-Path $env:GITHUB_WORKSPACE "desktop\$file") $work
@@ -837,10 +853,10 @@ jobs:
           }
       - name: Package
         run: |
-          $label = 'oliv-windows-x64-${{ matrix.runner }}'
+          $label = 'oliv-windows-${{ matrix.arch }}-${{ matrix.runner }}'
           $package = Join-Path $env:RUNNER_TEMP $label
           New-Item -ItemType Directory -Path $package -Force | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/oliv.exe $package
+          Copy-Item "target/$env:CARGO_BUILD_TARGET/release/oliv.exe" $package
           # Microsoft's ONNX Runtime (MIT) with its licence and notices; the
           # speech model is not in the package: the client downloads it.
           $ort = Join-Path $env:RUNNER_TEMP 'onnxruntime'
@@ -852,18 +868,18 @@ jobs:
           $os = Get-CimInstance Win32_OperatingSystem
           $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
           $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-          $version = "Commit: $env:GITHUB_SHA`nRunner label: ${{ matrix.runner }}`nRunner image: $env:ImageOS $env:ImageVersion`nOS: $($os.Caption) $($os.Version) build $($os.BuildNumber)`nRunner admin token: $isAdmin`nRust: $(rustc --version)`nTarget: $env:CARGO_BUILD_TARGET`nRust flags: $env:RUSTFLAGS`nONNX Runtime: Microsoft release 1.32.0 (win-x64), onnxruntime.dll SHA-256 $((Get-FileHash (Join-Path $ort 'onnxruntime.dll') -Algorithm SHA256).Hash.ToLowerInvariant())"
+          $version = "Commit: $env:GITHUB_SHA`nRunner label: ${{ matrix.runner }}`nRunner image: $env:ImageOS $env:ImageVersion`nOS: $($os.Caption) $($os.Version) build $($os.BuildNumber)`nRunner admin token: $isAdmin`nRust: $(rustc --version)`nTarget: $env:CARGO_BUILD_TARGET`nRust flags: $env:RUSTFLAGS`nONNX Runtime: Microsoft release 1.32.0 (win-${{ matrix.arch }}), onnxruntime.dll SHA-256 $((Get-FileHash (Join-Path $ort 'onnxruntime.dll') -Algorithm SHA256).Hash.ToLowerInvariant())"
           Set-Content -Path (Join-Path $package 'BUILD.txt') -Value $version
           Compress-Archive -Path "$package/*" -DestinationPath "$label.zip"
           $hash = (Get-FileHash "$label.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Path "$label.zip.sha256" -Value "$hash  $label.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: oliv-windows-x64-${{ matrix.runner }}
+          name: oliv-windows-${{ matrix.arch }}-${{ matrix.runner }}
           # upload-artifact paths are relative to the workspace, not working-directory.
           path: |
-            desktop/oliv-windows-x64-${{ matrix.runner }}.zip
-            desktop/oliv-windows-x64-${{ matrix.runner }}.zip.sha256
+            desktop/oliv-windows-${{ matrix.arch }}-${{ matrix.runner }}.zip
+            desktop/oliv-windows-${{ matrix.arch }}-${{ matrix.runner }}.zip.sha256
           if-no-files-found: error
           retention-days: 14
 
