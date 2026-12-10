@@ -65,6 +65,13 @@ pub fn is_word(c: char) -> bool {
         )
 }
 
+/// Whether a replacement written next to `c` is set apart by a space: next
+/// to a letter, digit or Thai character it is ("เปิด Grafana ดู"); next to
+/// a space, punctuation or a symbol it is not ("Grafana." / "(Grafana)").
+pub fn pads_replacement(c: char) -> bool {
+    is_word(c) || is_thai(c)
+}
+
 /// Thai block U+0E00..U+0E7F (Oliv's `[฀-๿]`).
 pub fn is_thai(c: char) -> bool {
     ('\u{0e00}'..='\u{0e7f}').contains(&c)

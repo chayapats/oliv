@@ -5,7 +5,10 @@ use std::sync::{LazyLock, Mutex};
 
 use crate::data::{THAI_STOPWORDS, is_thai_word};
 use crate::dictionary::token_spans;
-use crate::pyu::{collapse_blanks, has_thai, is_alpha, is_blank, is_space, is_upper, lower, strip};
+use crate::pyu::{
+    collapse_blanks, has_thai, is_alpha, is_blank, is_space, is_upper, lower, pads_replacement,
+    strip,
+};
 
 const DIGRAPHS: [(&str, &str); 8] = [
     ("kh", "k"),
@@ -468,11 +471,11 @@ pub fn correct_with_vocab_guarded(text: &str, vocab_terms: &[String], guard: Gua
     let mut pos = 0;
     for &(s, e, term) in &chosen {
         out.extend(&t[pos..s]);
-        if out.chars().next_back().is_some_and(|c| !is_space(c)) {
+        if out.chars().next_back().is_some_and(pads_replacement) {
             out.push(' ');
         }
         out.push_str(term);
-        if e < t.len() && !is_space(t[e]) {
+        if t.get(e).copied().is_some_and(pads_replacement) {
             out.push(' ');
         }
         subs.push((t[s..e].iter().collect(), term.to_string()));
@@ -842,11 +845,11 @@ pub fn correct_with_latin_names(text: &str, vocab_terms: &[String]) -> VocabResu
     let mut pos = 0;
     for &(s, e, term) in &chosen {
         out.extend(&t[pos..s]);
-        if out.chars().next_back().is_some_and(|c| !is_space(c)) {
+        if out.chars().next_back().is_some_and(pads_replacement) {
             out.push(' ');
         }
         out.push_str(term);
-        if e < t.len() && !is_space(t[e]) {
+        if t.get(e).copied().is_some_and(pads_replacement) {
             out.push(' ');
         }
         subs.push((t[s..e].iter().collect(), term.to_string()));
@@ -1128,5 +1131,49 @@ mod transient_tests {
         let (listed, screen) = thai("เจอกันที่สยามพารากอลนะ", &["สยามพารากอน"]);
         assert_eq!(listed, "เจอกันที่สยามพารากอนลนะ");
         assert_eq!(screen, "เจอกันที่สยามพารากอนนะ");
+    }
+}
+
+#[cfg(test)]
+mod punctuation_tests {
+    use super::correct_with_vocab;
+    use crate::dictionary::apply_dictionary;
+
+    fn fix(text: &str, terms: &[&str]) -> String {
+        let terms: Vec<String> = terms.iter().map(|s| s.to_string()).collect();
+        correct_with_vocab(text, &terms).0
+    }
+
+    // Invented sentences. A replacement is spaced from Thai or Latin
+    // letters, but punctuation after (or brackets around) it stays attached.
+    #[test]
+    fn a_listed_latin_term_keeps_its_punctuation_attached() {
+        for (text, want) in [
+            ("วันนี้เปิด Graphana. ดูก่อน", "วันนี้เปิด Grafana. ดูก่อน"),
+            ("วันนี้เปิด Graphana, แล้วดูก่อน", "วันนี้เปิด Grafana, แล้วดูก่อน"),
+            ("วันนี้เปิด Graphana? ดูก่อน", "วันนี้เปิด Grafana? ดูก่อน"),
+            ("วันนี้เปิด Graphana: ดูก่อน", "วันนี้เปิด Grafana: ดูก่อน"),
+            // Already spelled right: nothing to add either.
+            ("วันนี้เปิด Grafana, แล้วดูก่อน", "วันนี้เปิด Grafana, แล้วดูก่อน"),
+        ] {
+            assert_eq!(fix(text, &["Grafana"]), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_thai_spelled_term_keeps_its_punctuation_attached() {
+        let k = &["Kubernetes"];
+        assert_eq!(fix("ใช้ คูเบอร์เนติส, แล้วดู", k), "ใช้ Kubernetes, แล้วดู");
+        assert_eq!(fix("ใช้ คูเบอร์เนติส.", k), "ใช้ Kubernetes.");
+        // Next to Thai letters the term is still set apart.
+        assert_eq!(fix("ใช้คูเบอร์เนติสแล้วดู", k), "ใช้ Kubernetes แล้วดู");
+    }
+
+    #[test]
+    fn a_built_in_spelling_keeps_its_punctuation_attached() {
+        assert_eq!(apply_dictionary("เปิดกราฟาดู").0, "เปิด Grafana ดู");
+        assert_eq!(apply_dictionary("เปิดกราฟา.").0, "เปิด Grafana.");
+        assert_eq!(apply_dictionary("\"กราฟา\" ดู").0, "\"Grafana\" ดู");
+        assert_eq!(apply_dictionary("เปิด (กราฟา) ดู").0, "เปิด (Grafana) ดู");
     }
 }

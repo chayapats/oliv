@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::data::is_thai_word;
-use crate::pyu::{collapse_blanks, is_space, strip};
+use crate::pyu::{collapse_blanks, pads_replacement, strip};
 use crate::tokenize::word_tokenize;
 
 pub use crate::dictionary_tables::{CANONICAL_CASE, TRANSLIT};
@@ -89,11 +89,11 @@ fn apply_keys(text: &str, keys: &[(Vec<char>, &str)]) -> (String, usize) {
     let mut pos = 0;
     for &(i, j, en) in &repl {
         out.extend(&t[pos..i]);
-        if out.chars().next_back().is_some_and(|c| !is_space(c)) {
+        if out.chars().next_back().is_some_and(pads_replacement) {
             out.push(' ');
         }
         out.push_str(en);
-        if j < t.len() && !is_space(t[j]) {
+        if t.get(j).copied().is_some_and(pads_replacement) {
             out.push(' ');
         }
         pos = j;

@@ -11,6 +11,12 @@
   terms with Thai or non-ASCII letters and 3-letter skeletons, and acronyms
   never replace real Thai words unless those spell the letters. The frozen
   vocabulary goldens (one 5-term Latin list) are unaffected.
+- A replaced word keeps the punctuation next to it attached: "Graphana."
+  with Grafana listed reads "Grafana.", where the reference wrote
+  "Grafana ." (and "Grafana , Kubernetes" for "Grafana, คูเบอร์เนติส"). A
+  space is still added where the word meets a letter or digit. This covers
+  vocabulary terms, the built-in table and legacy replacements; the two
+  frozen cases are listed in the golden harness (`ATTACHED_PUNCTUATION`).
 - An LLM edit that touches a listed Thai-script vocabulary term is reverted
   (`guardrail_flag` `ok-termKept`).
 - Transcripts lose every letter outside the Thai and Latin scripts, not only

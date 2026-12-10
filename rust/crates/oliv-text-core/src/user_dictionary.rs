@@ -25,7 +25,7 @@ use num_bigint::BigInt;
 
 use crate::data::is_thai_word;
 use crate::dictionary::{apply_table, token_spans};
-use crate::pyu::{casefold, collapse_blanks, has_thai, is_space, is_thai, strip};
+use crate::pyu::{casefold, collapse_blanks, has_thai, is_space, is_thai, pads_replacement, strip};
 use crate::wordtonum::thaiword_to_num;
 
 /// Longest accepted `word` / `correction`, in chars (Thai phrases run long).
@@ -482,8 +482,9 @@ fn find_insensitive(hay: &[char], needle: &[char], start: usize) -> Option<usize
 
 #[derive(Clone, Copy)]
 enum Gap {
-    /// Pad with a space whenever the neighbor is not a space (built-in and
-    /// legacy tables, which map Thai into Latin).
+    /// Pad with a space next to any letter, digit or Thai character (built-in
+    /// and legacy tables, which map Thai into Latin); punctuation stays
+    /// attached.
     Always,
     /// Pad only where two letters/digits meet and at least one is Latin:
     /// "ชอบKoolifyมาก" → "ชอบ Koolify มาก", but Thai next to Thai stays
@@ -502,7 +503,7 @@ struct Span<'a> {
 /// (the replacement's edge char).
 fn needs_gap(gap: Gap, outside: char, inside: char) -> bool {
     match gap {
-        Gap::Always => !is_space(outside),
+        Gap::Always => pads_replacement(outside),
         Gap::Script => {
             let letter = |c: char| c.is_alphanumeric() || is_thai(c);
             letter(outside)

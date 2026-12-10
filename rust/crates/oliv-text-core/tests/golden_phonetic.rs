@@ -1,7 +1,7 @@
 //! Goldens for phonetic: fold, royin, thai_fold, vocab_correct, vocab_hint.
 mod common;
 
-use common::{check, s, strs};
+use common::{ATTACHED_PUNCTUATION, check, check_except, s, strs};
 use oliv_text_core::{phonetic, royin};
 use serde_json::json;
 
@@ -31,7 +31,7 @@ fn thai_fold() {
 
 #[test]
 fn vocab_correct() {
-    check("vocab_correct.jsonl", |c| {
+    check_except("vocab_correct.jsonl", ATTACHED_PUNCTUATION, |c| {
         Ok(json!(phonetic::correct_with_vocab(
             s(&c["args"][0]),
             &strs(&c["args"][1])
