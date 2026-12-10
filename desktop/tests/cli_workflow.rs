@@ -1016,13 +1016,15 @@ fn expected(name: &str) -> String {
 }
 
 /// Assert that the speech model gave a fixture's text. Its int8 arithmetic
-/// takes a different path on each kind of processor. On an x64 processor
-/// without AVX2 (old or low-end PCs; measured under emulation) the first
-/// fixture comes out as "Dunlap Broadsite" for "Dunlap Broad Site": the same
-/// letters, and the same accuracy as with AVX2 over the public FLEURS test
-/// clips. There the text is compared without spaces and letter case, so a
-/// change of spacing or capitals alone goes unnoticed on such a processor.
-/// Everywhere else, every CI runner included, the text must be exact.
+/// takes a different path on each kind of processor. The first fixture came
+/// out as "Dunlap Broadsite" for "Dunlap Broad Site" on an x64 processor
+/// without AVX2 (old or low-end PCs; measured under emulation) and on GitHub's
+/// Windows on Arm runner (an Arm Neoverse processor): the same letters, and
+/// without AVX2 the same accuracy over the public FLEURS test clips. The text
+/// is exact where that was measured: x64 with AVX2 (every x64 CI runner) and
+/// Apple silicon. Elsewhere it is compared without spaces and letter case, so a
+/// change of spacing or capitals alone goes unnoticed there; the exact runs
+/// catch it, since that part of the pipeline is the same code everywhere.
 #[track_caller]
 fn assert_text(got: &str, expected: &str) {
     if exact_text() {
@@ -1045,8 +1047,13 @@ fn assert_text(got: &str, expected: &str) {
 fn exact_text() -> bool {
     #[cfg(target_arch = "x86_64")]
     return std::arch::is_x86_feature_detected!("avx2");
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     return true;
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_os = "macos")
+    )))]
+    return false;
 }
 
 #[test]
