@@ -20,6 +20,10 @@ cp "$ROOT/macos/OLIVInference/UPSTREAM.md" "$RT/licenses/native-inference.md"
 cp "$ROOT/rust/crates/oliv-text-core/LICENSE-APACHE" "$RT/licenses/LICENSE-APACHE-pythainlp-port"
 cp "$ROOT/rust/crates/oliv-text-core/data/LICENSE-pythainlp" "$RT/licenses/"
 cp "$ROOT/rust/crates/oliv-text/UPSTREAM.md" "$RT/licenses/rust-core.md"
+cp -R "$BUILD/native-licenses/." "$RT/licenses/"
+cp "$ROOT/rust/crates/oliv-openspeech/MODEL.md" "$RT/licenses/openspeech-model.md"
+cp "$ROOT/rust/crates/oliv-openspeech/LICENSE-APACHE" "$RT/licenses/LICENSE-APACHE-openspeech-port"
+cp "$ROOT/rust/crates/oliv-openspeech/NOTICE.md" "$RT/licenses/openspeech-port.md"
 "${OLIV_CARGO:-$HOME/.cargo/bin/cargo}" metadata --locked --manifest-path "$ROOT/rust/Cargo.toml" \
   --format-version 1 --filter-platform aarch64-apple-darwin > "$BUILD/rust-metadata.json"
 swift "$ROOT/scripts/collect_rust_licenses.swift" "$BUILD/rust-metadata.json" "$RT/licenses/rust"
@@ -43,6 +47,7 @@ while IFS= read -r -d '' library; do
   codesign --force --options runtime -s "$IDENTITY" "$library"
 done < <(find "$APP/Contents/Frameworks" -type f -name '*.dylib' -print0)
 # Native helpers need no JIT, executable-memory or library-validation exception.
+codesign --force --options runtime -s "$IDENTITY" "$RT/bin/libonnxruntime.dylib"
 for helper in oliv-sidecar oliv-inference; do
   codesign --force --options runtime -s "$IDENTITY" "$RT/bin/$helper"
 done

@@ -32,6 +32,22 @@ for bundle in "$DERIVED"/Build/Products/Release/*.bundle; do
   rm -rf "$RUNTIME/$(basename "$bundle")"
   cp -R "$bundle" "$RUNTIME/"
 done
+# ONNX Runtime for the OpenSpeech engine (loaded by oliv-sidecar from its own
+# directory): Microsoft's release build, checked against its published digest.
+ORT_VERSION=1.32.0
+ORT_SHA256=8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043
+ORT_TGZ="$BUILD/onnxruntime-osx-arm64-$ORT_VERSION.tgz"
+if ! echo "$ORT_SHA256  $ORT_TGZ" | shasum -a 256 -c --status 2>/dev/null; then
+  curl -fsSL -o "$ORT_TGZ" "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-osx-arm64-$ORT_VERSION.tgz"
+  echo "$ORT_SHA256  $ORT_TGZ" | shasum -a 256 -c --status || { echo "ONNX Runtime download does not match its digest" >&2; exit 1; }
+fi
+ORT_DIR="$BUILD/onnxruntime-$ORT_VERSION"
+rm -rf "$ORT_DIR" && mkdir -p "$ORT_DIR"
+tar -xzf "$ORT_TGZ" -C "$ORT_DIR" --strip-components 1
+cp "$ORT_DIR/lib/libonnxruntime.$ORT_VERSION.dylib" "$RUNTIME/libonnxruntime.dylib"
+mkdir -p "$BUILD/native-licenses"
+cp "$ORT_DIR/LICENSE" "$BUILD/native-licenses/LICENSE-onnxruntime"
+cp "$ORT_DIR/ThirdPartyNotices.txt" "$BUILD/native-licenses/ThirdPartyNotices-onnxruntime.txt"
 rm -rf "$RUNTIME/whisper-tokenizer"
 cp -R "$ROOT/macos/OLIVInference/Resources/whisper-tokenizer" "$RUNTIME/"
 printf '{"id":1,"cmd":"ping"}\n' | "$RUNTIME/oliv-sidecar"

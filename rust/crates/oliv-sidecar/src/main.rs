@@ -1,4 +1,5 @@
 mod inference;
+mod openspeech;
 use base64::Engine;
 use inference::Inference;
 use oliv_pipeline::{
@@ -224,6 +225,14 @@ impl Stt for ModelStt<'_> {
         initial_prompt: Option<&str>,
         language: Option<&str>,
     ) -> Result<Transcript, String> {
+        if self.engine == openspeech::ENGINE {
+            let samples = pcm(self.request, audio::MAX_SAMPLES)?
+                .ok_or("OpenSpeech requires captured PCM audio")?;
+            return Ok(Transcript {
+                text: openspeech::transcribe(&samples, language)?,
+                avg_logprob: None,
+            });
+        }
         if self.engine == "groq-large-v3" {
             let samples =
                 pcm(self.request, audio::MAX_SAMPLES)?.ok_or("Groq requires captured PCM audio")?;
@@ -353,7 +362,9 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
         }
         "warm" => {
             let start = Instant::now();
-            if engine != "groq-large-v3" {
+            if engine == openspeech::ENGINE {
+                openspeech::load()?;
+            } else if engine != "groq-large-v3" {
                 inference.request(
                     json!({"cmd":"stt_load","engine":engine}),
                     Duration::from_secs(120),
@@ -704,6 +715,7 @@ fn main() {
     }
     // The stdin reader still holds a reference: stop the model helper here.
     inference.shutdown();
+    openspeech::shutdown();
 }
 
 #[cfg(test)]

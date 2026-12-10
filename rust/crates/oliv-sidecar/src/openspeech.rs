@@ -1,0 +1,158 @@
+//! The on-device OpenSpeech engine: VISAI OpenSpeech (offline) in PyThaiNLP's
+//! int8 ONNX export, decoded in this process on the CPU (`oliv-openspeech`).
+//! The model files come from the app's model store (the Hugging Face cache
+//! layout the inference helper downloads into), at pinned revisions only.
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const ENGINE: &str = "openspeech-int8";
+/// The int8 graphs, spec and mel statistics.
+pub const REPO: &str = "pythainlp/pythaiasr-visai-openspeech-offline-flash-preview-onnx";
+pub const REVISION: &str = "8eec9daaaf1073b9f5a30e51387fd4735d56579e";
+/// The tokenizer, which the int8 repository does not carry: VISAI's own.
+pub const TOKENIZER_REPO: &str = "VISAI-AI/visai-openspeech-offline-flash-preview";
+pub const TOKENIZER_REVISION: &str = "60b38667eb8ba881d532c18037aa3228a5f82e85";
+
+static LOADED: Mutex<Option<oliv_openspeech::Engine>> = Mutex::new(None);
+
+/// `HF_HUB_CACHE`, else `HF_HOME/hub`, else `~/.cache/huggingface/hub`: where
+/// the helper's Hugging Face client keeps models.
+fn hub_cache() -> Option<PathBuf> {
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("HF_HUB_CACHE")
+        .or_else(|| var("HF_HOME").map(|h| h.join("hub")))
+        .or_else(|| var("HOME").map(|h| h.join(".cache/huggingface/hub")))
+}
+
+fn snapshot(hub: &Path, repo: &str, revision: &str) -> PathBuf {
+    hub.join(format!("models--{}", repo.replace('/', "--")))
+        .join("snapshots")
+        .join(revision)
+}
+
+/// The model directory and tokenizer file, when every file is there.
+pub fn model_files() -> Option<(PathBuf, PathBuf)> {
+    let hub = hub_cache()?;
+    let dir = snapshot(&hub, REPO, REVISION);
+    let tokenizer = snapshot(&hub, TOKENIZER_REPO, TOKENIZER_REVISION).join("tokenizer.model");
+    let complete = oliv_openspeech::GRAPHS
+        .iter()
+        .chain(&["spec.json"])
+        .all(|f| dir.join(f).is_file())
+        && tokenizer.is_file();
+    complete.then_some((dir, tokenizer))
+}
+
+/// ONNX Runtime ships next to this executable; evaluation may point
+/// `OLIV_ONNXRUNTIME_DYLIB` at another copy.
+fn dylib() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("OLIV_ONNXRUNTIME_DYLIB").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let exe = std::env::current_exe().map_err(|_| "OpenSpeech runtime not found")?;
+    Ok(exe.with_file_name("libonnxruntime.dylib"))
+}
+
+unsafe extern "C" {
+    fn sysctlbyname(
+        name: *const c_char,
+        old: *mut c_void,
+        len: *mut usize,
+        new: *mut c_void,
+        new_len: usize,
+    ) -> c_int;
+}
+
+/// Threads per graph run: the performance cores (the efficiency cores would
+/// hold every step back), or `OLIV_OPENSPEECH_THREADS` for evaluation.
+fn threads() -> usize {
+    if let Some(n) = std::env::var("OLIV_OPENSPEECH_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return n;
+    }
+    let name = CString::new("hw.perflevel0.physicalcpu").unwrap();
+    let mut value: c_int = 0;
+    let mut len = std::mem::size_of::<c_int>();
+    // SAFETY: a read of one integer into a buffer of its size.
+    let ok = unsafe {
+        sysctlbyname(
+            name.as_ptr(),
+            (&raw mut value).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    if ok && value > 0 {
+        return value as usize;
+    }
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+}
+
+fn with_engine<T>(
+    f: impl FnOnce(&mut oliv_openspeech::Engine) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut loaded = LOADED.lock().map_err(|_| "OpenSpeech state unavailable")?;
+    if loaded.is_none() {
+        let (dir, tokenizer) = model_files().ok_or("OpenSpeech model not downloaded")?;
+        oliv_openspeech::init(&dylib()?)?;
+        *loaded = Some(oliv_openspeech::Engine::load(&dir, &tokenizer, threads())?);
+    }
+    f(loaded.as_mut().unwrap())
+}
+
+/// Load the model now (the app's warm-up), so the first dictation does not.
+pub fn load() -> Result<(), String> {
+    with_engine(|_| Ok(()))
+}
+
+/// Mono 16 kHz samples to text. `language` None lets the model choose.
+pub fn transcribe(samples: &[f32], language: Option<&str>) -> Result<String, String> {
+    let options = oliv_openspeech::Options {
+        language: language.map(str::to_string),
+        ..Default::default()
+    };
+    with_engine(|engine| {
+        Ok(engine
+            .transcribe(samples, &options)?
+            .text
+            .trim()
+            .to_string())
+    })
+}
+
+/// Before the process exits: drop the model, then ONNX Runtime.
+pub fn shutdown() {
+    if let Ok(mut loaded) = LOADED.lock() {
+        loaded.take();
+    }
+    oliv_openspeech::shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_use_the_hub_cache_layout() {
+        assert_eq!(
+            snapshot(Path::new("/m/hub"), REPO, REVISION),
+            Path::new("/m/hub/models--pythainlp--pythaiasr-visai-openspeech-offline-flash-preview-onnx/snapshots")
+                .join(REVISION)
+        );
+    }
+
+    #[test]
+    fn there_is_always_at_least_one_thread() {
+        assert!(threads() >= 1);
+    }
+}
