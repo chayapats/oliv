@@ -1,0 +1,16 @@
+[package]
+name = "oliv-local"
+description = "On-device dictation for the OLIV desktop client: VISAI OpenSpeech int8 on the CPU and OLIV's text pipeline"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+oliv-openspeech = { path = "../../rust/crates/oliv-openspeech" }
+oliv-text = { path = "../../rust/crates/oliv-text" }
+ring = "0.17"
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
