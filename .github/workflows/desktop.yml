@@ -758,6 +758,66 @@ jobs:
               $runKey.DeleteValue($sentinelName, $false)
               $runKey.Dispose()
           }
+      # GitHub's runners run as an elevated Administrator; a user installs as
+      # a standard user. Install twice (the second run upgrades over folders
+      # that already carry OLIV's private access list), then uninstall, as a
+      # new local account with no administrator rights.
+      - name: Installer twice as a standard user (Windows PowerShell 5.1)
+        id: standard_user
+        continue-on-error: true
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'olivuser'
+          $letters = [char[]]'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+          $password = (-join (1..24 | ForEach-Object { $letters | Get-Random })) + 'aA7!'
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name $name -Password $secure -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          $work = Join-Path $env:SystemDrive 'oliv-standard-user'
+          try {
+              New-Item -ItemType Directory -Path $work -Force | Out-Null
+              # The package as a user unpacks it: oliv.exe, Microsoft's DLL, scripts.
+              Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'desktop\target\x86_64-pc-windows-msvc\release\oliv.exe') $work
+              Copy-Item (Join-Path $env:RUNNER_TEMP 'onnxruntime\*') $work
+              foreach ($file in @('deploy\install-client.ps1', 'deploy\uninstall-client.ps1', 'config.example.toml')) {
+                  Copy-Item (Join-Path $env:GITHUB_WORKSPACE "desktop\$file") $work
+              }
+              $wrapper = Join-Path $work 'as-user.ps1'
+              Set-Content -LiteralPath $wrapper -Encoding ASCII -Value @'
+          param([string]$Work)
+          $log = Join-Path $Work 'as-user.log'
+          "user: $(whoami)" | Out-File $log -Encoding utf8
+          (whoami /groups) -match 'Mandatory Label|S-1-5-32-544' | Out-File $log -Append -Encoding utf8
+          $codes = @()
+          foreach ($run in 1, 2) {
+              "--- install $run" | Out-File $log -Append -Encoding utf8
+              & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Work 'install-client.ps1') -SkipModel -NoStart -NoAutoStart -NoVCRuntime *>&1 | Out-File $log -Append -Encoding utf8
+              $codes += $LASTEXITCODE
+              foreach ($path in @("$env:APPDATA\oliv", "$env:APPDATA\oliv\config.toml", "$env:LOCALAPPDATA\oliv")) {
+                  if (Test-Path -LiteralPath $path) { "$path $((Get-Acl -LiteralPath $path).Sddl)" | Out-File $log -Append -Encoding utf8 }
+              }
+          }
+          "--- uninstall" | Out-File $log -Append -Encoding utf8
+          & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Oliv\uninstall-client.ps1" -RemoveUserData *>&1 | Out-File $log -Append -Encoding utf8
+          $codes += $LASTEXITCODE
+          ($codes -join ' ') | Out-File (Join-Path $Work 'as-user.codes') -Encoding ascii
+          '@
+              & icacls $work /grant "${name}:(OI)(CI)M" | Out-Null
+              $credential = New-Object Management.Automation.PSCredential(".\$name", $secure)
+              $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+              $process = Start-Process -FilePath $powershell -Credential $credential -LoadUserProfile -Wait -PassThru `
+                  -WorkingDirectory $work -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$wrapper`"", '-Work', "`"$work`"")
+              $log = Join-Path $work 'as-user.log'
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Encoding UTF8 | Write-Host }
+              $codesFile = Join-Path $work 'as-user.codes'
+              if (-not (Test-Path -LiteralPath $codesFile)) { throw 'The standard user run did not finish' }
+              $codes = (Get-Content -LiteralPath $codesFile -Raw).Trim()
+              Write-Host "Exit codes (install, reinstall, uninstall): $codes"
+              if ($codes -ne '0 0 0') { throw "As a standard user: $codes" }
+          } finally {
+              Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
+          }
       # Collect independent desktop/installer evidence even if a unit test fails,
       # but never publish a passing job or package unless every suite succeeded.
       - name: Require all native test suites to pass
@@ -768,11 +828,12 @@ jobs:
           ON_DEVICE_OUTCOME: ${{ steps.on_device_tests.outcome }}
           TELEMETRY_OUTCOME: ${{ steps.telemetry_switch.outcome }}
           INSTALLED_OUTCOME: ${{ steps.installed_on_device.outcome }}
+          STANDARD_USER_OUTCOME: ${{ steps.standard_user.outcome }}
         run: |
           if ($env:UNIT_OUTCOME -ne 'success' -or $env:DESKTOP_OUTCOME -ne 'success' -or
               $env:ON_DEVICE_OUTCOME -ne 'success' -or $env:TELEMETRY_OUTCOME -ne 'success' -or
-              $env:INSTALLED_OUTCOME -ne 'success') {
-              throw "Native tests failed: unit=$env:UNIT_OUTCOME desktop=$env:DESKTOP_OUTCOME on-device=$env:ON_DEVICE_OUTCOME telemetry=$env:TELEMETRY_OUTCOME installed=$env:INSTALLED_OUTCOME"
+              $env:INSTALLED_OUTCOME -ne 'success' -or $env:STANDARD_USER_OUTCOME -ne 'success') {
+              throw "Native tests failed: unit=$env:UNIT_OUTCOME desktop=$env:DESKTOP_OUTCOME on-device=$env:ON_DEVICE_OUTCOME telemetry=$env:TELEMETRY_OUTCOME installed=$env:INSTALLED_OUTCOME standard-user=$env:STANDARD_USER_OUTCOME"
           }
       - name: Package
         run: |

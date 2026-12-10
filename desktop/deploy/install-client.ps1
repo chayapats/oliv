@@ -75,7 +75,11 @@ function Set-PrivateAcl([string]$Path, [switch]$Directory) {
             $identity, 'FullControl', $inherit, 'None', 'Allow')
         $acl.AddAccessRule($rule)
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    # Not Set-Acl: it also writes the owner and audit parts, which a standard
+    # user may not do once the item is protected (every reinstall failed with
+    # "does not possess the 'SeSecurityPrivilege' privilege"). The item's own
+    # SetAccessControl writes the access list alone.
+    (Get-Item -LiteralPath $Path -Force).SetAccessControl($acl)
 }
 
 # Microsoft's official ONNX Runtime release, the build oliv.exe is written
