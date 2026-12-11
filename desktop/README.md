@@ -74,11 +74,12 @@ keeps working) and anything else means this computer: no config file, no
 | Text clean-up | OLIV's rules: dictionary of tech words, your vocabulary by sound, fillers, replacements, Thai numbers. A language model too if you run one ([below](#optional-a-language-model-for-clean-up)) | the same rules plus a cleanup language model |
 | Download | about 545 MB once, plus ONNX Runtime (20 MB, in the Windows package) | none |
 | Memory | about 650 MB while the model is loaded; it is unloaded after 15 idle minutes | a few MB |
-| Speed | a 7.7-second sentence in about 0.4 s, after about 1.5 s to load the model at the first press | the server's |
+| Speed | a 7.7-second sentence in about 0.6 s, after about 1.6 s to load the model at the first press | the server's |
 | Needs | a 64-bit processor; no GPU | a server and a key |
 
-Memory and speed are from GitHub's Windows Server runners, which have 2 processor
-cores (4 threads); nobody has measured a desktop or laptop PC yet.
+Memory and speed are from GitHub's x64 Windows Server runners, which have 2
+processor cores (4 threads); its Windows 11 on Arm runner (4 cores) takes 0.4 s
+after 1.2 s. Nobody has measured a desktop or laptop PC yet.
 
 **What the rules alone cost.** Measured on a Mac with the same speech engine and
 this client's text pipeline, as the share of recordings whose text keeps its
@@ -96,9 +97,11 @@ claimed.
 As in the Mac app, a dictation decodes each recording twice from one run of the
 model's encoder, once with punctuation and capitals and once as plain words, and
 types the plain words with the first decode's pauses and acronyms. On our 264 clips
-that keeps the meaning of 232 instead of 223 with the rules alone, for about 18%
-more decoding time (a ratio measured with the Windows build under emulation on a
-Mac, not a PC's speed).
+that keeps the meaning of 232 instead of 223 with the rules alone. It costs
+decoding time: for the 7.7-second test sentence on the same 2-core GitHub runner
+processor, 0.6 s instead of 0.43 s; over 79 public FLEURS clips of 5 to 35 seconds,
+18% more (measured with the Windows build under emulation on a Mac, so as a ratio
+only).
 
 The model is VISAI OpenSpeech (offline, research preview) by VISAI AI in
 PyThaiNLP's int8 export, both CC BY-SA 4.0. The client downloads the files from

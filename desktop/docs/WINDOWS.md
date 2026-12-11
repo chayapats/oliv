@@ -48,12 +48,13 @@ What to expect:
   begins when the key goes down; if it is still loading when you let go, the pill
   shows กำลังโหลดโมเดล… and then กำลังแปลง….
 - With the model loaded, `oliv.exe` uses about 600 MB of memory and about 650 MB at
-  the peak of a dictation; idle without the model it uses under 40 MB. After
-  `unload_after_minutes` without a dictation (15 by default; `[local]` in the config)
-  the model is unloaded. A 7.7-second sentence takes about 0.4 s to turn into text,
-  after about 1.5 s to load the model. These are from GitHub's Windows Server
-  runners (2 processor cores); the CI log prints them for every run. Nobody has
-  measured a desktop or laptop PC yet.
+  the peak of a dictation; idle it uses under 10 MB before the first dictation and
+  under 70 MB after the model is unloaded. After `unload_after_minutes` without a
+  dictation (15 by default; `[local]` in the config) the model is unloaded. A
+  7.7-second sentence takes about 0.6 s to turn into text, after about 1.6 s to load
+  the model, on GitHub's x64 Windows Server runners (2 processor cores), and 0.4 s
+  after 1.2 s on its Windows 11 on Arm runner (4 cores of an Azure Cobalt 100); the
+  CI log prints them for every run. Nobody has measured a desktop or laptop PC yet.
 - If the model is not downloaded, pressing the key shows a notice naming the
   command instead of recording.
 - Local mode has no cleanup language model unless you run one, so English words
