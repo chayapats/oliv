@@ -64,6 +64,26 @@ do {
         for _ in 0..<256 { x = fmaf(x, 0.999, 0.001) }
         worst = max(worst, abs(out[i] - x))
     }
+    // Round trip of a tiny command buffer, as each decoding step waits on one:
+    // on a virtual GPU this overhead, not throughput, can dominate.
+    var trips = [Double]()
+    for _ in 0..<300 {
+        let buffer = queue.makeCommandBuffer()!
+        let encoder = buffer.makeComputeCommandEncoder()!
+        encoder.setComputePipelineState(pipeline)
+        encoder.setBuffer(a, offset: 0, index: 0)
+        encoder.setBuffer(c, offset: 0, index: 1)
+        encoder.dispatchThreads(MTLSize(width: 1024, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        encoder.endEncoding()
+        let start = Date()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        trips.append(Date().timeIntervalSince(start))
+    }
+    trips.sort()
+    info["roundtrip_median_ms"] = trips[trips.count / 2] * 1000
+    info["roundtrip_p90_ms"] = trips[trips.count * 9 / 10] * 1000
     let best = seconds.dropFirst().min()!
     info["kernel_ran"] = true
     info["kernel_max_abs_error"] = Double(worst)

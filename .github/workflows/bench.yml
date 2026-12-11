@@ -1,6 +1,9 @@
 name: On-device engine benchmark
 
-# Benchmark branches and manual runs only: never pull requests or main.
+# OpenSpeech int8 against Typhoon Whisper Turbo (MLX) on a GitHub-hosted runner,
+# where no other work shares the machine. Benchmark branches and manual runs
+# only: never pull requests or main. Public data only (FLEURS Thai test).
+# Artifacts hold transcripts and timings, never model files or reference text.
 on:
   push:
     branches: ['bench/**']
@@ -13,33 +16,151 @@ concurrency:
   group: bench-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+
 jobs:
-  probe:
-    name: Metal and MLX probe (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+  build:
+    name: Build the native runtime and oliv-dev
+    runs-on: macos-26
+    timeout-minutes: 90
+    outputs:
+      runtime_key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Hardware
-        run: bash .github/bench/hardware.sh | tee probe-hardware.txt
-      - name: Metal device and a compute kernel
-        run: swift .github/bench/probe_metal.swift | tee probe-metal.json
+      - id: key
+        run: echo "key=bench-runtime-macos26-${{ hashFiles('rust/**/*.rs', 'rust/**/Cargo.toml', 'rust/Cargo.lock', 'macos/**', 'scripts/build_native.sh', 'scripts/build_dev.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: runtime
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/native-runtime
+            build/native-tools
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Rust toolchain
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          echo "OLIV_CARGO=$(command -v cargo)" >> "$GITHUB_ENV"
+      - name: Cargo cache
+        if: steps.runtime.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/rust-target
+          key: bench-cargo-macos26-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: bench-cargo-macos26-
+      - name: Build (release)
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          bash scripts/build_native.sh
+          bash scripts/build_dev.sh --tests-only
+          { git rev-parse HEAD; rustc --version; xcodebuild -version | tr '\n' ' '; echo; sw_vers -productVersion; } > build/native-tools/BUILD-INFO.txt
+          cat build/native-tools/BUILD-INFO.txt
+          ls -la build/native-runtime build/native-tools
+      - if: steps.runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/native-runtime
+            build/native-tools
+          key: ${{ steps.key.outputs.key }}
+
+  bench:
+    name: Benchmark (${{ matrix.pipeline }})
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # app: what the Mac app does by default (cleanup model on).
+        # stt: the speech engines alone (no cleanup model loaded).
+        pipeline: [app, stt]
+    env:
+      HF_HOME: /Users/runner/hf
+      HF_HUB_OFFLINE: '1'
+      OUT: /Users/runner/bench-out
+      FLEURS: /Users/runner/fleurs-th
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/native-runtime
+            build/native-tools
+          key: ${{ needs.build.outputs.runtime_key }}
+          fail-on-cache-miss: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: MLX default device and matmul
+      - name: ffmpeg
+        run: brew install ffmpeg && ffmpeg -version | head -1
+      - name: Models (pinned revisions, sha256-checked)
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.HF_HOME }}/hub
+          key: bench-models-${{ hashFiles('.github/bench/models.txt') }}
+      - run: bash .github/bench/fetch_models.sh
+        env:
+          HF_HUB_OFFLINE: '0'
+      - name: FLEURS Thai test (pinned revision)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /Users/runner/fleurs-th/test.tsv
+            /Users/runner/fleurs-th/test.tar.gz
+          key: bench-fleurs-th-70bb2e84
+      - run: bash scripts/fetch_fleurs_th.sh "$FLEURS"
+      - name: The 237 recordings of the speakers set (80 sentences, seed 2026)
         run: |
+          mkdir -p "$OUT"
+          build/native-tools/oliv-dev speakers fleurs --data-dir "$FLEURS" \
+            --sentences 80 --seed 2026 --manifest-out "$OUT/fleurs237.jsonl"
+          test "$(wc -l < "$OUT/fleurs237.jsonl" | tr -d ' ')" = 237
+      - name: Quiet the runner
+        run: |
+          sudo mdutil -a -i off || true
+          sysctl -n vm.loadavg
+      - name: Runner, Metal and MLX
+        run: |
+          mkdir -p "$OUT/probe"
+          bash .github/bench/hardware.sh | tee "$OUT/probe/hardware.txt"
+          swift .github/bench/probe_metal.swift | tee "$OUT/probe/metal.json"
           python -m pip install --disable-pip-version-check --quiet mlx==0.32.3
-          python .github/bench/probe_mlx.py | tee probe-mlx.json
+          python .github/bench/probe_mlx.py | tee "$OUT/probe/mlx.json"
+          { git rev-parse HEAD; cat build/native-tools/BUILD-INFO.txt; ffmpeg -version | head -1; shasum -a 256 build/native-runtime/oliv-sidecar build/native-runtime/oliv-inference build/native-tools/oliv-dev; } > "$OUT/probe/build.txt"
+      - name: Engines, warm-up then A B B A
+        run: |
+          flags=""
+          [ "${{ matrix.pipeline }}" = stt ] && flags="--no-cleanup"
+          bash .github/bench/run.sh "$OUT/fleurs237.jsonl" "$OUT" $flags
+      - name: Summary
+        if: always()
+        run: |
+          python -I .github/bench/summarize.py "$OUT" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf "$OUT/upload" && mkdir -p "$OUT/upload"
+          cp -R "$OUT/transcripts" "$OUT/passes" "$OUT/probe" "$OUT/summary.json" "$OUT/summary.md" "$OUT/upload/" 2>/dev/null || true
+          # Nothing but text: no model, audio or binary file leaves the runner.
+          find "$OUT/upload" -type f ! \( -name '*.json' -o -name '*.md' -o -name '*.txt' -o -name '*.log' -o -name '*.env' -o -name '*.top' -o -name '*.pids' \) -print -delete
+          du -sh "$OUT/upload"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: probe-${{ matrix.os }}
-          path: probe-*
+          name: bench-${{ matrix.pipeline }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.OUT }}/upload
           retention-days: 30
