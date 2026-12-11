@@ -9,5 +9,5 @@
 !/tests/fixtures/fleurs-th-11242970885386071809.wav
 
 # Locally built Windows release packages.
-/oliv-windows-x64-*.zip
-/oliv-windows-x64-*.zip.sha256
+/oliv-windows-*.zip
+/oliv-windows-*.zip.sha256

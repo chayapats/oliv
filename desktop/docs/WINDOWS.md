@@ -10,12 +10,19 @@ becomes text in one of two places, chosen in `config.toml`:
 - **On your own OLIV server** (`oliv-api`): the client only records, uploads and
   pastes. Vocabulary, replacements, pending/history and retry behave the same.
 
-Target: Windows 10/11 x64 and the Windows default microphone.
+Target: Windows 10/11 on x64 PCs and Windows 11 on ARM64 PCs (Snapdragon and
+other Windows on Arm), with the Windows default microphone.
 
 ## Install (dictation on this PC)
 
 1. Download and extract the complete release ZIP (from the `desktop` workflow
    artifacts, see [CI](#ci-and-artifacts)) into a folder, and check its SHA-256.
+   Take `oliv-windows-x64-…` for most PCs and `oliv-windows-arm64-…` for a Windows
+   on Arm PC (Settings → System → About → System type says "ARM-based processor").
+   The x64 package also runs on an ARM64 PC, through Windows' emulation, more
+   slowly: in a Windows 11 ARM64 VM on a busy Mac a 20-second dictation took
+   1.7-2.0 s to turn into text with the x64 package and 0.7-1.1 s with the ARM64
+   one (a comparison, not a PC's speed).
 2. In a normal (non-admin) PowerShell in that folder, run:
 
    ```powershell
@@ -112,9 +119,10 @@ not. (`oliv.exe` itself needs no such runtime.)
 
 When ONNX Runtime does not load and those files are not in the Windows system
 folder, the installer downloads Microsoft's installer for the runtime from
-<https://aka.ms/vs/17/release/vc_redist.x64.exe>, runs it only if Windows confirms
-that Microsoft signed the file, and tells you that Windows may ask for permission:
-that one step installs for the whole PC and needs an administrator. OLIV does not
+<https://aka.ms/vs/17/release/vc_redist.x64.exe> (`vc_redist.arm64.exe` for the
+ARM64 package), runs it only if Windows confirms that Microsoft signed the file,
+and tells you that Windows may ask for permission: that one step installs for the
+whole PC and needs an administrator. OLIV does not
 ship or copy those files itself. If you decline, have no administrator rights, or
 passed `-NoVCRuntime`, the installer and `oliv.exe models` say that ONNX Runtime
 does not load; install Microsoft's package yourself and run the installer again.
@@ -281,20 +289,26 @@ config/data, synthetic silence, two public recordings and a loopback HTTP server
 
 The native desktop tests are `#[ignore]`d in normal runs (they inject input and use
 the clipboard) and are run explicitly in the `Native desktop and daemon regression
-tests` step. The build targets `x86_64-pc-windows-msvc` with `crt-static`, so the C
+tests` step. On the Windows on Arm runner Windows refuses the foreground to the
+paste test's window, so that one test is skipped there (paste into Notepad with the
+ARM64 build was checked in a Windows 11 ARM64 VM instead). The builds target
+`x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` with `crt-static`, so the C
 runtime is linked into `oliv.exe`.
 
 A successful run uploads `oliv-windows-x64-windows-2022` and
-`oliv-windows-x64-windows-2025` (same x64 MSVC target, different runner image). Each
+`oliv-windows-x64-windows-2025` (same x64 MSVC target, different runner image) and
+`oliv-windows-arm64-windows-11-arm` (the `aarch64-pc-windows-msvc` target, built and
+tested on GitHub's Windows 11 on Arm runner with Microsoft's ARM64 ONNX Runtime). Each
 holds a ZIP and its SHA-256 with `oliv.exe`, Microsoft's `onnxruntime.dll` with its
 licence and notices, the example config, installer, uninstaller, this guide and
 `BUILD.txt` (commit, toolchain, OS, ONNX Runtime build). The speech model is never in
 the package. Only distribute an artifact from a run where every job and the final
 test-outcome gate passed.
 
-Runners are Windows Server images with an Administrator token, Visual Studio (so
-the Visual C++ runtime is always there) and no microphone. A compile check from
-Linux (`cargo clippy --target x86_64-pc-windows-gnu`) or CI does not prove microphone,
+Runners are Windows Server images (and Windows 11 for the ARM64 job) with an
+Administrator token, Visual Studio (so the Visual C++ runtime is always there) and
+no microphone. A compile check from Linux
+(`cargo clippy --target x86_64-pc-windows-gnu`) or CI does not prove microphone,
 physical keys, overlay, paste into real apps, autostart, a PC without the Visual C++
 runtime, or dictation speed on a user's Windows 10/11 desktop. That needs the
 acceptance list below.

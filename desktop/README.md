@@ -48,13 +48,13 @@ The macOS app in [`../macos/`](../macos/) is separate.
 
 | | Linux | Windows |
 |---|---|---|
-| Desktop | Wayland + wlr layer-shell, Hyprland | Windows 10/11 x64 |
+| Desktop | Wayland + wlr layer-shell, Hyprland | Windows 10/11 x64, Windows 11 ARM64 |
 | Audio | PipeWire | WASAPI default input (via CPAL) |
 | Hotkey | Hyprland binds calling `oliv start/stop/cancel` | Low-level keyboard hook (physical Right Shift) |
 | Paste | `wl-copy` + `hyprctl` (Ctrl+V, Shift+Insert in terminals) | Unicode clipboard + `SendInput` (Ctrl+V, Shift+Insert in consoles) |
 | Daemon IPC | Unix socket `$XDG_RUNTIME_DIR/oliv.sock` | Named pipe `\\.\pipe\oliv-<user SID>` (user/SYSTEM only) |
 | Autostart | systemd user unit `oliv.service` | `HKCU\...\Run\OlivWindows` (hidden PowerShell launcher) |
-| On-device speech | OpenSpeech int8 on the CPU, ONNX Runtime 1.32.0 (x64, arm64) | the same (x64; arm64 pinned, not built in CI) |
+| On-device speech | OpenSpeech int8 on the CPU, ONNX Runtime 1.32.0 (x64, arm64) | the same (x64 and arm64, both built and tested in CI) |
 
 ## On this computer or a server
 
