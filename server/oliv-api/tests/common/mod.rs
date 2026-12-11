@@ -45,7 +45,9 @@ pub fn load(name: &str) -> Vec<Value> {
 /// Cases where the server intentionally diverges from the reference output in
 /// `tests/golden/<name>` (KNOWN_DIFFS.md), from `tests/known_diffs/<name>`:
 /// `{"args", "kwargs", "oliv", "out", "why"}` with the fixture's expected
-/// value (`oliv`) and the server's (`out`). Empty if the file is absent.
+/// value (`oliv`) and the server's (`out`), plus `"prompt"` where the fixture
+/// has one (`clean_ex`: cases that differ only in prompt). Empty if the file
+/// is absent.
 pub fn known_diffs(name: &str) -> Vec<Value> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/known_diffs")
@@ -94,7 +96,7 @@ pub fn check_patched(
         let (args, kw) = (&c["args"], kwargs(c));
         if let Some(i) = diffs
             .iter()
-            .position(|d| d["args"] == *args && kwargs(d) == kw)
+            .position(|d| d["args"] == *args && kwargs(d) == kw && d["prompt"] == c["prompt"])
         {
             assert_eq!(
                 Some(&diffs[i]["oliv"]),
