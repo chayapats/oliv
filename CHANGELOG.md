@@ -8,7 +8,7 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
 ## [Unreleased]
 - **OpenSpeech is the default speech engine.** VISAI OpenSpeech, a Thai–English
   speech model, runs on your Mac's CPU, downloads about 0.55 GB instead of
-  1.5 GB, and has your text ready a median 0.22 s after recording ends on an
+  1.5 GB, and has your text ready a median 0.15 s after recording ends on an
   M4 Pro, against 1.0 s with Typhoon Whisper Turbo. On our own recordings
   Typhoon is still a little more accurate once cleanup has run (97% against 95%
   meaning match), so it stays one click away in Settings › Dictation engine.
