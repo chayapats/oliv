@@ -7,7 +7,8 @@
 //!
 //! `OLIV_OPENSPEECH_PLAIN=1` decodes as OLIV does for a dictation
 //! (`Options::plain`) and writes `Transcript::dictation`: the words an OLIV
-//! app types before its text rules. Without it, the punctuated decode.
+//! app types before its text rules, and each decode beside it (`punctuated`,
+//! `plain`). Without it, the punctuated decode.
 use serde_json::{Value, json};
 use std::io::BufRead;
 use std::time::Instant;
@@ -65,7 +66,8 @@ fn main() {
         let bucket: String = id.chars().take_while(|c| c.is_ascii_lowercase()).collect();
         clips.push(json!({"id": id, "bucket": if bucket.is_empty() { id.to_string() } else { bucket },
             "difficulty": r.get("difficulty"), "reference": r["reference"], "keywords": r.get("keywords").cloned().unwrap_or(json!([])),
-            "raw": text, "final": text, "audio_s": x.len() as f64 / 16000.0, "latency_s": dt,
+            "raw": text, "final": text, "punctuated": out.text, "plain": out.plain,
+            "audio_s": x.len() as f64 / 16000.0, "latency_s": dt,
             "windows": out.windows, "language": out.language}));
         if (i + 1) % 50 == 0 {
             eprintln!(

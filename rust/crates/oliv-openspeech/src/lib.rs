@@ -163,7 +163,7 @@ pub struct Transcript {
 
 impl Transcript {
     /// What OLIV types for a dictation, trimmed. With [`Options::plain`]:
-    /// the plain words with the pauses and acronyms of [`Transcript::text`]
+    /// the plain words with the pauses, acronyms and names of [`Transcript::text`]
     /// ([`merge`]), unless the dictation is English alone, which is typed
     /// as decoded, a sentence with its capital and stop. Without it:
     /// [`Transcript::text`].
@@ -171,7 +171,8 @@ impl Transcript {
         match &self.plain {
             Some(words) if !merge::english_alone(&self.text) => {
                 let words = merge::with_pauses(words, &self.text);
-                merge::with_acronyms(&words, &self.text).trim().to_string()
+                let words = merge::with_acronyms(&words, &self.text);
+                merge::with_names(&words, &self.text).trim().to_string()
             }
             _ => self.text.trim().to_string(),
         }
@@ -604,6 +605,15 @@ mod tests {
             t.dictation(),
             "ช่วยเปิด pull request ให้หน่อยครับ แล้วค่อย merge ตอน CI ผ่าน"
         );
+    }
+
+    #[test]
+    fn a_dictation_keeps_the_spelling_of_names() {
+        let t = heard(
+            " พรุ่งนี้อัปเดต JavaScript บน GitHub ด้วยนะ ",
+            Some(" พรุ่งนี้อัปเดต java script บน github ด้วยนะ "),
+        );
+        assert_eq!(t.dictation(), "พรุ่งนี้อัปเดต JavaScript บน GitHub ด้วยนะ");
     }
 
     #[test]

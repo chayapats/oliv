@@ -9,6 +9,8 @@
 //!   starting over.
 //! - Acronyms ([`with_acronyms`]). The plain decode writes every English
 //!   word in small letters, `cpu` for `CPU`.
+//! - Names with a capital inside them ([`with_names`]): `my sql` or `mysql`
+//!   for `MySQL`.
 
 /// Thai letters each side of a gap that must be the same in both decodes.
 const BESIDE: usize = 3;
@@ -27,10 +29,7 @@ pub fn with_acronyms(plain: &str, punctuated: &str) -> String {
     let acronyms: Vec<&str> = latin_words(punctuated)
         .into_iter()
         .map(|(a, b)| &punctuated[a..b])
-        .filter(|w| {
-            w.chars().filter(char::is_ascii_alphabetic).count() >= 2
-                && !w.chars().any(|c| c.is_ascii_lowercase())
-        })
+        .filter(|w| acronym(w))
         .collect();
     if acronyms.is_empty() {
         return plain.to_string();
@@ -43,6 +42,72 @@ pub fn with_acronyms(plain: &str, punctuated: &str) -> String {
             out.push_str(&plain[at..a]);
             out.push_str(acronym);
             at = b;
+        }
+    }
+    out.push_str(&plain[at..]);
+    out
+}
+
+/// How many plain words in a row one name may have been written as
+/// (`postgre sql`).
+const NAME_WORDS: usize = 3;
+
+/// Whether a word has a capital straight after a small letter: a name such
+/// as `MySQL`, `GitHub` or `iPhone`, written the way only its owner writes it.
+fn mixed_case(word: &str) -> bool {
+    word.as_bytes()
+        .windows(2)
+        .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
+}
+
+/// Whether a word is an acronym: two letters or more, all capitals (`CPU`).
+fn acronym(word: &str) -> bool {
+    word.chars().filter(char::is_ascii_alphabetic).count() >= 2
+        && !word.chars().any(|c| c.is_ascii_lowercase())
+}
+
+/// `plain` with the spelling of each name `punctuated` wrote with a capital
+/// inside it (`MySQL`, `GitHub`, `iPhone`) or as an acronym, where `plain`
+/// has the same letters in other capitals, as one word (`mysql`) or as a few
+/// words in a row with only spaces between them (`my sql`, `git hub`). The
+/// plain decode writes every English word in small letters and sometimes
+/// splits a name it does not know. Nothing else of `plain` changes.
+pub fn with_names(plain: &str, punctuated: &str) -> String {
+    let names: Vec<&str> = latin_words(punctuated)
+        .into_iter()
+        .map(|(a, b)| &punctuated[a..b])
+        .filter(|w| mixed_case(w) || acronym(w))
+        .collect();
+    if names.is_empty() {
+        return plain.to_string();
+    }
+    let words = latin_words(plain);
+    let mut out = String::with_capacity(plain.len());
+    let mut at = 0;
+    let mut i = 0;
+    while i < words.len() {
+        let found = (1..=NAME_WORDS.min(words.len() - i)).rev().find_map(|n| {
+            let run = &words[i..i + n];
+            if !run
+                .windows(2)
+                .all(|p| plain[p[0].1..p[1].0].bytes().all(|c| c == b' '))
+            {
+                return None;
+            }
+            let letters: String = run.iter().map(|&(a, b)| &plain[a..b]).collect();
+            names
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(&letters))
+                .map(|name| (n, *name))
+        });
+        match found {
+            Some((n, name)) => {
+                out.push_str(&plain[at..words[i].0]);
+                out.push_str(name);
+                at = words[i + n - 1].1;
+                i += n;
+            }
+            None => i += 1,
         }
     }
     out.push_str(&plain[at..]);
@@ -239,6 +304,47 @@ mod tests {
         assert_eq!(with_acronyms("แผน a กับ b", "แผน A กับ B"), "แผน a กับ b");
         // a number before it is not part of the word
         assert_eq!(with_acronyms("ไฟล์ 4kb", "ไฟล์ 4KB"), "ไฟล์ 4KB");
+    }
+
+    #[test]
+    fn a_name_with_a_capital_inside_keeps_its_spelling() {
+        // split into words, or one word in small letters
+        assert_eq!(
+            with_names(
+                "เปิด git hub ก่อนนะ แล้วลง postgre sql บน iphone",
+                "เปิด GitHub ก่อนนะ แล้วลง PostgreSQL บน iPhone",
+            ),
+            "เปิด GitHub ก่อนนะ แล้วลง PostgreSQL บน iPhone"
+        );
+        // half done by an acronym already
+        assert_eq!(
+            with_names("ต่อ my SQL ไม่ได้", "ต่อ MySQL ไม่ได้"),
+            "ต่อ MySQL ไม่ได้"
+        );
+        // an acronym the plain decode split
+        assert_eq!(with_names("ส่งเป็น p d f", "ส่งเป็น PDF"), "ส่งเป็น PDF");
+    }
+
+    #[test]
+    fn only_names_and_their_own_letters_come_over() {
+        // a capital only at the start is not brought over
+        assert_eq!(
+            with_names("ฝาก server กับ facebook", "ฝาก Server กับ Facebook"),
+            "ฝาก server กับ facebook"
+        );
+        // other letters: the plain words stay
+        assert_eq!(
+            with_names("ใช้ my sequel ได้", "ใช้ MySQL ได้"),
+            "ใช้ my sequel ได้"
+        );
+        // something other than a space between the words
+        assert_eq!(
+            with_names("ลง git, hub แล้ว", "ลง GitHub แล้ว"),
+            "ลง git, hub แล้ว"
+        );
+        // a word only the punctuated decode wrote is not added
+        assert_eq!(with_names("ดูในมือถือ", "ดูใน iPhone"), "ดูในมือถือ");
+        assert_eq!(with_names("", "iPhone"), "");
     }
 
     #[test]
