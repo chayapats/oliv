@@ -6,7 +6,7 @@
 /config.toml
 # The public test recordings (see tests/fixtures/README.md).
 !/tests/fixtures/fleurs-th-15912532957086827000.wav
-!/tests/fixtures/fleurs-th-3850102446793561623.wav
+!/tests/fixtures/fleurs-th-11242970885386071809.wav
 
 # Locally built Windows release packages.
 /oliv-windows-x64-*.zip

@@ -35,10 +35,10 @@ const EXPECTED: &str = include_str!("../../tests/fixtures/fleurs-th-159125329570
 
 /// A second recording, with a name the model writes in Thai letters: the text
 /// pipeline's gate sends this one to the cleanup model when there is one.
-const NAME_CLIP: &[u8] = include_bytes!("../../tests/fixtures/fleurs-th-3850102446793561623.wav");
-const NAME_RAW: &str = include_str!("../../tests/fixtures/fleurs-th-3850102446793561623.raw.txt");
+const NAME_CLIP: &[u8] = include_bytes!("../../tests/fixtures/fleurs-th-11242970885386071809.wav");
+const NAME_RAW: &str = include_str!("../../tests/fixtures/fleurs-th-11242970885386071809.raw.txt");
 /// What the rules alone make of it.
-const NAME_EXPECTED: &str = include_str!("../../tests/fixtures/fleurs-th-3850102446793561623.txt");
+const NAME_EXPECTED: &str = include_str!("../../tests/fixtures/fleurs-th-11242970885386071809.txt");
 
 /// A cleanup model that writes the name in English and changes nothing else.
 struct WritesTheName;
@@ -47,7 +47,7 @@ impl Llm for WritesTheName {
         &self,
         request: &oliv_pipeline::llm::Request,
     ) -> Result<String, oliv_pipeline::llm::LlmError> {
-        Ok(request.text.replace("กิ๊ฟสัน", "Gibson"))
+        Ok(request.text.replace("นอทเทิร์นมาเรียน่า", "Northern Mariana"))
     }
 }
 
@@ -129,7 +129,7 @@ fn the_public_clip_becomes_the_expected_text() {
 
     // The recording with a name in it: the rules alone, then a cleanup model.
     let name_samples = oliv_local::wav::decode(NAME_CLIP).unwrap();
-    assert_eq!(name_samples.len(), 118_080);
+    assert_eq!(name_samples.len(), 107_520);
     let rules = dictate(&mut engine, &name_samples, &settings, None).unwrap();
     eprintln!("name clip raw:   {}", rules.raw);
     eprintln!("name clip final: {}", rules.final_text);
@@ -163,27 +163,33 @@ fn the_public_clip_becomes_the_expected_text() {
     // Without a model the gate's wish is on record and the rules' text stands.
     assert_eq!(rules.guardrail_flag, "rules");
     assert!(!rules.llm_ran && rules.cleanup_error.is_none());
-    assert!(rules.final_text.contains("กิ๊ฟสัน"));
+    assert!(rules.final_text.contains("นอทเทิร์นมาเรียน่า"));
     // With one, its answer is what gets typed.
     assert!(helped.llm_ran && helped.cleanup_error.is_none());
     assert_eq!(helped.guardrail_flag, "ok");
     assert_text(
         &helped.final_text,
-        "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาลทว่าหลังจากนั้นไม่นานก็เสียชีวิต",
+        "สำนักงานจัดการเหตุฉุกเฉินของ Northern Mariana แสดงว่าไม่มีรายงานความเสียหายภายในประเทศ",
     );
     for d in measured.unwrap_or_default() {
         assert!(d.llm_ran && d.cleanup_error.is_none(), "{d:?}");
-        assert!(d.final_text.contains("Gibson"), "{}", d.final_text);
+        // The name in English letters (Gemma 4 E2B writes "Northern Marina").
+        assert!(
+            d.final_text.contains("Northern") && !d.final_text.contains("นอทเทิร์น"),
+            "{}",
+            d.final_text
+        );
     }
 }
 
 /// Assert that the speech model gave a fixture's text. Its int8 arithmetic
-/// takes a different path on each kind of processor. The first fixture came
-/// out as "Dunlap Broadsite" for "Dunlap Broad Site" on an x64 processor
-/// without AVX2 (old or low-end PCs; measured under emulation) and on GitHub's
-/// Windows on Arm runner (an Arm Neoverse processor): the same letters, and
-/// without AVX2 the same accuracy over the public FLEURS test clips. The text
-/// is exact where that was measured: x64 with AVX2 (every x64 CI runner) and
+/// takes a different path on each kind of processor, and now and then that
+/// changes the text: on an x64 processor without AVX2 (old or low-end PCs;
+/// measured under emulation) 30 of the 237 public FLEURS test clips came out
+/// different, half of them only in spaces or letter case, at the same
+/// accuracy; on GitHub's Windows on Arm runner (an Arm Neoverse) the first
+/// fixture once came out with a space less. The text is exact where the
+/// fixtures were made and checked: x64 with AVX2 (every x64 CI runner) and
 /// Apple silicon. Elsewhere it is compared without spaces and letter case, so a
 /// change of spacing or capitals alone goes unnoticed there; the exact runs
 /// catch it, since that part of the pipeline is the same code everywhere.

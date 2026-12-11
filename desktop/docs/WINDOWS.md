@@ -56,10 +56,11 @@ What to expect:
   `[dictate] vocabulary`.
 - The exact text can differ slightly between kinds of processor, because the model's
   arithmetic takes a different path on each. On an x64 processor without AVX2 (older
-  or low-end PCs, such as some Celeron, Pentium and Atom laptops) 33 of 237 public
-  FLEURS recordings came out with some different text, at the same accuracy (8.76%
-  of characters wrong, against 8.72% with AVX2). That was measured under emulation
-  on a Mac; nobody has measured how much slower such a processor is.
+  or low-end PCs, such as some Celeron, Pentium and Atom laptops) 30 of 237 public
+  FLEURS recordings came out with some different text (half of them only in spaces
+  or capitals), at the same accuracy (8.40% of characters wrong, against 8.39% with
+  AVX2). That was measured under emulation on a Mac; nobody has measured how much
+  slower such a processor is.
 
 ### Dictating for longer than 8 seconds (Filter Keys)
 

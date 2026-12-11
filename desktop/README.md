@@ -82,15 +82,23 @@ cores (4 threads); nobody has measured a desktop or laptop PC yet.
 
 **What the rules alone cost.** Measured on a Mac with the same speech engine and
 this client's text pipeline, as the share of recordings whose text keeps its
-meaning: on our 264 everyday Thai–English clips, 84.5% with the rules alone, 89.8%
-with the optional language model below, and 82.2% with no clean-up at all (the Mac
-app gets 91.3%: it has its own language model, and spoken formatting commands that
+meaning: on our 264 everyday Thai–English clips, 87.9% with the rules alone, 92.4%
+with the optional language model below, and 86.0% with no clean-up at all (the Mac
+app gets 94.7%: it has its own language model, and spoken formatting commands that
 this client does not have). On 237 public FLEURS recordings of read Thai it is
-97.0% every way. The language model mostly turns English words written in Thai
-letters back into English, so expect more of those without it; add the words you
-use to `vocabulary`. None of this was measured on Windows or Linux PCs: there the
+97.0% with the rules alone or no clean-up, and 96.6% with the language model.
+The language model mostly turns English words written in Thai letters back into
+English, so expect more of those without it; add the words you use to
+`vocabulary`. None of this was measured on Windows or Linux PCs: there the
 engine gives the expected text for our two test recordings, and nothing more is
 claimed.
+
+As in the Mac app, a dictation decodes each recording twice from one run of the
+model's encoder, once with punctuation and capitals and once as plain words, and
+types the plain words with the first decode's pauses and acronyms. On our 264 clips
+that keeps the meaning of 232 instead of 223 with the rules alone, for about 18%
+more decoding time (a ratio measured with the Windows build under emulation on a
+Mac, not a PC's speed).
 
 The model is VISAI OpenSpeech (offline, research preview) by VISAI AI in
 PyThaiNLP's int8 export, both CC BY-SA 4.0. The client downloads the files from
@@ -107,7 +115,7 @@ oliv transcribe a.wav   a 16 kHz WAV file to text, through the whole local pipel
 ### Optional: a language model for clean-up
 
 When a sentence seems to have English words written in Thai letters (about one in
-three of our everyday clips, one in five of FLEURS), the text pipeline can hand it
+three of our everyday clips, one in four of FLEURS), the text pipeline can hand it
 to a language model. In local mode that is a
 [llama.cpp](https://github.com/ggml-org/llama.cpp) server on the same computer,
 which you download and start yourself; OLIV's own server runs the same model the

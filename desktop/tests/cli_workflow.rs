@@ -1006,7 +1006,7 @@ fn fixture(name: &str) -> PathBuf {
 
 const CLIP: &str = "fleurs-th-15912532957086827000.wav";
 /// The recording whose text wants a cleanup model (a name in Thai letters).
-const NAME_CLIP: &str = "fleurs-th-3850102446793561623.wav";
+const NAME_CLIP: &str = "fleurs-th-11242970885386071809.wav";
 
 fn expected(name: &str) -> String {
     fs::read_to_string(fixture(name))
@@ -1016,12 +1016,13 @@ fn expected(name: &str) -> String {
 }
 
 /// Assert that the speech model gave a fixture's text. Its int8 arithmetic
-/// takes a different path on each kind of processor. The first fixture came
-/// out as "Dunlap Broadsite" for "Dunlap Broad Site" on an x64 processor
-/// without AVX2 (old or low-end PCs; measured under emulation) and on GitHub's
-/// Windows on Arm runner (an Arm Neoverse processor): the same letters, and
-/// without AVX2 the same accuracy over the public FLEURS test clips. The text
-/// is exact where that was measured: x64 with AVX2 (every x64 CI runner) and
+/// takes a different path on each kind of processor, and now and then that
+/// changes the text: on an x64 processor without AVX2 (old or low-end PCs;
+/// measured under emulation) 30 of the 237 public FLEURS test clips came out
+/// different, half of them only in spaces or letter case, at the same
+/// accuracy; on GitHub's Windows on Arm runner (an Arm Neoverse) the first
+/// fixture once came out with a space less. The text is exact where the
+/// fixtures were made and checked: x64 with AVX2 (every x64 CI runner) and
 /// Apple silicon. Elsewhere it is compared without spaces and letter case, so a
 /// change of spacing or capitals alone goes unnoticed there; the exact runs
 /// catch it, since that part of the pipeline is the same code everywhere.
@@ -1137,7 +1138,7 @@ fn usage_stores(root: &std::path::Path) -> Vec<PathBuf> {
 fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
     let sandbox = Sandbox::new();
     let clip = fixture(NAME_CLIP);
-    let rules_text = expected("fleurs-th-3850102446793561623.txt");
+    let rules_text = expected("fleurs-th-11242970885386071809.txt");
     let transcribe = |sandbox: &Sandbox| {
         let out = on_device(sandbox, &["transcribe", clip.to_str().unwrap(), "--json"]);
         assert_success(&out);
@@ -1148,7 +1149,7 @@ fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
     let report = transcribe(&sandbox);
     assert_text(
         report["raw"].as_str().unwrap(),
-        &expected("fleurs-th-3850102446793561623.raw.txt"),
+        &expected("fleurs-th-11242970885386071809.raw.txt"),
     );
     assert_text(report["final"].as_str().unwrap(), &rules_text);
     assert_eq!(report["gate_reason"], "suspect-tokens");
@@ -1157,7 +1158,7 @@ fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
     assert!(report["cleanup_error"].is_null());
 
     // A llama.cpp server on this computer answers: one request, its text typed.
-    let answer = "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาล ทว่าหลังจากนั้นไม่นานก็เสียชีวิต";
+    let answer = "สำนักงานจัดการเหตุฉุกเฉินของ Northern Mariana แสดงว่าไม่มีรายงานความเสียหายภายในประเทศ";
     let llama = Mock::success(&[json!({"choices": [{"finish_reason": "stop",
         "message": {"role": "assistant", "content": answer}}]})]);
     sandbox.config(&format!("[local]\ncleanup_url = \"{}\"\n", llama.url));
@@ -1167,7 +1168,7 @@ fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
     assert!(report["cleanup_error"].is_null(), "{report}");
     assert_eq!(
         report["final"],
-        "หลังจากเกิดอุบัติเหตุ Gibson ถูกนำส่งโรงพยาบาลทว่าหลังจากนั้นไม่นานก็เสียชีวิต"
+        "สำนักงานจัดการเหตุฉุกเฉินของ Northern Mariana แสดงว่าไม่มีรายงานความเสียหายภายในประเทศ"
     );
     {
         let requests = llama.requests.lock().unwrap();
@@ -1185,7 +1186,7 @@ fn on_device_cleanup_model_is_asked_when_the_text_wants_it() {
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
         let content = body["messages"][0]["content"].as_str().unwrap();
         assert!(
-            content.contains("กิ๊ฟสัน") && content.ends_with("\nOUT: "),
+            content.contains("นอทเทิร์นมาเรียน่า") && content.ends_with("\nOUT: "),
             "{content}"
         );
         assert_eq!(body["temperature"], 0);

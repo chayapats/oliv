@@ -91,11 +91,12 @@ OLIV_TEST_MODELS_DIR=<models> OLIV_TEST_ONNXRUNTIME=<library> \
 
 They run the two public recordings in [tests/fixtures](../tests/fixtures/README.md)
 and compare the text exactly on x64 with AVX2 (every x64 CI runner) and on Apple
-silicon. The model's arithmetic takes another path on other processors: on x64
-without AVX2 and on GitHub's Windows on Arm runner (an Arm Neoverse) one recording
-came out as "Broadsite" for "Broad Site". There the text is compared without spaces
-and letter case, so a change of spacing or capitals alone goes unnoticed on such a
-processor; the exact runs still catch it. CI applies the same rule to the installed
+silicon. The model's arithmetic takes another path on other processors, and now and
+then that changes the text: on x64 without AVX2, 30 of 237 public FLEURS clips came
+out different (half only in spaces or letter case), and on GitHub's Windows on Arm
+runner (an Arm Neoverse) one recording once came out with a space less. There the
+text is compared without spaces and letter case, so a change of spacing or capitals
+alone goes unnoticed on such a processor; the exact runs still catch it. CI applies the same rule to the installed
 client's output. The engine loads only after `oliv_local::telemetry::switch_off()`, as
 the client's `main` does; the library test calls it too, so run it on its own (a
 name filter, as above). The first test also works on macOS. One of the

@@ -94,14 +94,16 @@ impl Engine {
         })
     }
 
-    /// Mono 16 kHz samples to the text the model heard.
+    /// Mono 16 kHz samples to the words a dictation types, as the Mac app
+    /// does (`hear()` in oliv-sidecar): each window is decoded a second time
+    /// from the same encoder run without punctuation and capitals, and those
+    /// plain words are typed ([`oliv_openspeech::Transcript::dictation`]).
     pub fn transcribe(&mut self, samples: &[f32]) -> Result<String, String> {
-        Ok(self
-            .inner
-            .transcribe(samples, &oliv_openspeech::Options::default())?
-            .text
-            .trim()
-            .to_string())
+        let options = oliv_openspeech::Options {
+            plain: true,
+            ..Default::default()
+        };
+        Ok(self.inner.transcribe(samples, &options)?.dictation())
     }
 }
 
