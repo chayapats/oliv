@@ -108,6 +108,16 @@ struct Eval {
     /// speaker says are visible), before the `--screen-text` snippets.
     #[arg(long)]
     screen_keywords: bool,
+    /// Smart mode, as the Mac app asks for it (cleanup only). The trained
+    /// model is used where the sidecar finds it: `OLIV_SMART_ADAPTER_DIRECTORY`
+    /// or `smart-adapter` under `HF_HOME`.
+    #[arg(long)]
+    smart: bool,
+    /// Filler removal and Thai formatting on every clip, as the Mac app sends
+    /// them with its default settings (otherwise only bucket `fl` removes
+    /// fillers).
+    #[arg(long)]
+    app_defaults: bool,
 }
 fn read_json(path: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
@@ -194,6 +204,10 @@ pub(crate) struct Pipeline {
     pub screen: Vec<String>,
     /// Also put each clip's own `keywords` on that screen, first.
     pub screen_keywords: bool,
+    /// Smart mode on every clip (only with cleanup, as the app sends it).
+    pub smart: bool,
+    /// Filler removal and Thai formatting on every clip (with cleanup).
+    pub app_defaults: bool,
 }
 impl Pipeline {
     pub(crate) fn start(&self, runtime_dir: &Path) -> Result<Worker> {
@@ -235,6 +249,13 @@ impl Pipeline {
                 _ => {}
             }
         }
+        if self.cleanup && self.smart {
+            request["smart"] = true.into();
+        }
+        if self.cleanup && self.app_defaults {
+            request["remove_fillers"] = true.into();
+            request["thai_format"] = true.into();
+        }
         if let Some(dict) = row.get("dictionary") {
             request["dictionary"] = dict.clone();
         }
@@ -271,6 +292,7 @@ impl Pipeline {
             "t_stt",
             "t_cleanup",
             "cleanup_error",
+            "smart_flag",
         ] {
             clip[key] = reply[key].clone();
         }
@@ -364,6 +386,8 @@ fn evaluate(args: Eval) -> Result<()> {
         no_llm: args.no_llm,
         screen,
         screen_keywords: args.screen_keywords,
+        smart: args.smart,
+        app_defaults: args.app_defaults,
     };
     // A replay decodes nothing: skip loading STT (cleanup loads lazily).
     let mut runtime = if args.replay.is_some() {
@@ -398,7 +422,7 @@ fn evaluate(args: Eval) -> Result<()> {
         .or_else(|_| std::env::var("OLIV_CLEANUP_REPOSITORY"))
         .unwrap_or_else(|_| "mlx-community/gemma-4-e2b-it-4bit".into());
     let report = json!({"label":label,"runtime":"native","engine":args.engine,"cleanup_model":if args.no_cleanup {Value::Null}else{json!(cleanup_model)},
-        "manifest":manifest,"runtime_dir":args.runtime_dir,"no_vocab":args.no_vocab,"no_llm":args.no_llm,
+        "manifest":manifest,"runtime_dir":args.runtime_dir,"no_vocab":args.no_vocab,"no_llm":args.no_llm,"smart":args.smart,"app_defaults":args.app_defaults,
         "latency_scope":if args.replay.is_some(){"cleanup replay; excludes ASR"}else{"end-to-end native pipeline; includes audio conversion"},
         "stt":{"replay":args.replay},"screen_text":args.screen_text,"screen_keywords":args.screen_keywords,"metric_version":"newmm_nfc_v1","overall":summarize(&clips),"aggregate":aggregate(&clips),"clips":clips,"missing":[]});
     write_json(&args.out, &report)?;

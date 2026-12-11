@@ -853,6 +853,8 @@ fn score(args: ScoreArgs) -> Result<()> {
         no_llm: false,
         screen: Vec::new(),
         screen_keywords: false,
+        smart: false,
+        app_defaults: false,
     };
     let clips = run_clips(
         &pipeline,
@@ -1146,6 +1148,8 @@ fn fleurs(args: FleursArgs) -> Result<()> {
         no_llm: false,
         screen: Vec::new(),
         screen_keywords: false,
+        smart: false,
+        app_defaults: false,
     };
     let clips = run_clips(
         &pipeline,
