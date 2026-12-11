@@ -22,7 +22,9 @@
 //! Every OLIV app (Mac, iPhone, Windows) types the same words this way:
 //!
 //! - A dictation: decode with `Options { plain: true, ..Default::default() }`
-//!   and type [`Transcript::dictation`].
+//!   and type [`Transcript::dictation`]. Where memory allows, load a second
+//!   step graph once ([`Engine::load_beside`]): the two decodes then run at
+//!   the same time, with the same words.
 //! - A live preview: decode once with `Options { pnc: false,
 //!   ..Default::default() }` and show [`Transcript::text`]: the same plain
 //!   words, at the cost of one decode.
@@ -131,7 +133,8 @@ pub struct Options {
     pub itn: bool,
     /// Decode each window once more without punctuation and capitals, from
     /// the same encoder run ([`Transcript::plain`]). It costs a second
-    /// decode, not a second encoder run.
+    /// decode, not a second encoder run; with [`Engine::load_beside`] the
+    /// second decode runs beside the first.
     pub plain: bool,
 }
 impl Default for Options {
@@ -185,16 +188,30 @@ struct Vocab {
     eot: i64,
 }
 
+/// The decoder's two graphs: the prompt at once, then one token per step.
+struct Decoder {
+    prefill: Session,
+    step: Session,
+}
+
+/// What a decode needs to know of the model besides its graphs.
+struct Shape {
+    eot: i64,
+    layers: usize,
+    max_prompt_pos: i64,
+    max_text_pos: i64,
+}
+
 pub struct Engine {
     tokenizer: sp::Tokenizer,
     vocab: Vocab,
     encoder: Session,
     cross: Session,
-    prefill: Session,
-    step: Session,
-    layers: usize,
-    max_prompt_pos: i64,
-    max_text_pos: i64,
+    decoder: Decoder,
+    /// A second step graph, so the plain decode ([`Options::plain`]) runs
+    /// its steps at the same time as the first decode instead of after it.
+    beside: Option<Session>,
+    shape: Shape,
 }
 
 fn session(path: &Path, threads: usize) -> Result<Session, String> {
@@ -261,13 +278,29 @@ impl Engine {
             tokenizer,
             encoder: session(&model_dir.join(GRAPHS[0]), threads)?,
             cross: session(&model_dir.join(GRAPHS[1]), threads)?,
-            prefill: session(&model_dir.join(GRAPHS[2]), threads)?,
-            step: session(&model_dir.join(GRAPHS[3]), threads)?,
-            layers: dim("n_layers")? as usize,
-            max_prompt_pos: dim("max_prompt_pos")?,
-            max_text_pos: dim("max_text_pos")?,
+            decoder: Decoder {
+                prefill: session(&model_dir.join(GRAPHS[2]), threads)?,
+                step: session(&model_dir.join(GRAPHS[3]), threads)?,
+            },
+            beside: None,
+            shape: Shape {
+                eot: vocab.eot,
+                layers: dim("n_layers")? as usize,
+                max_prompt_pos: dim("max_prompt_pos")?,
+                max_text_pos: dim("max_text_pos")?,
+            },
             vocab,
         })
+    }
+
+    /// Load a second copy of the decoder's step graph from `model_dir`, run
+    /// with `threads`, so the two decodes of a dictation
+    /// ([`Options::plain`]) take their steps at the same time instead of one
+    /// after the other. The words are the same; it costs the memory of one
+    /// more graph (about 0.2 GB).
+    pub fn load_beside(&mut self, model_dir: &Path, threads: usize) -> Result<(), String> {
+        self.beside = Some(session(&model_dir.join(GRAPHS[3]), threads.max(1))?);
+        Ok(())
     }
 
     /// `<|sot|> [<|lang|>] <|transcribe|> <|itn|noitn|> <|pnc|nopnc|>
@@ -315,7 +348,7 @@ impl Engine {
         &mut self,
         x: &[f32],
         options: &Options,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<Transcript>, String> {
         match self.decode(x, options, stop) {
             Err(e) if e == STOPPED => Ok(None),
@@ -327,7 +360,7 @@ impl Engine {
         &mut self,
         x: &[f32],
         options: &Options,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<Transcript, String> {
         let mut prompts = vec![self.prompt(options)?];
         if options.plain {
@@ -394,7 +427,7 @@ impl Engine {
         prompts: &[Vec<i64>],
         halvings: usize,
         runs: &mut Runs,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<Vec<i64>>, String> {
         let decodes = self.window(x, prompts, stop)?;
         let ended = |t: &Vec<i64>| t.len() < MAX_NEW || t.last() == Some(&self.vocab.eot);
@@ -422,7 +455,7 @@ impl Engine {
         &mut self,
         x: &[f32],
         prompts: &[Vec<i64>],
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<Vec<i64>>, String> {
         let stopped = || {
             if stop() {
@@ -454,97 +487,159 @@ impl Engine {
             o.remove(n).ok_or_else(|| format!("OpenSpeech: no {n}"))
         };
         let cross_add = take(&mut cross, "cross_add")?;
-        let mut cross_kv: Vec<(String, DynValue)> = Vec::with_capacity(2 * self.layers);
+        let mut cross_kv: Vec<(String, DynValue)> = Vec::with_capacity(2 * self.shape.layers);
         for kind in ["k", "v"] {
-            for l in 0..self.layers {
+            for l in 0..self.shape.layers {
                 let name = format!("cross_{kind}{l}");
                 let value = take(&mut cross, &name)?;
                 cross_kv.push((name, value));
             }
         }
         drop(cross);
+        let shape = &self.shape;
+        if let ([first, second], Some(beside)) = (prompts, self.beside.as_mut()) {
+            // Both prompts through the prefill graph, then the two decodes'
+            // steps at once, each on its own step graph: the same tokens as
+            // one decode after the other, in about the time of one.
+            stopped()?;
+            let main = &mut self.decoder;
+            let a = prefill(&mut main.prefill, shape, first, &cross_add, &cross_kv)?;
+            let b = prefill(&mut main.prefill, shape, second, &cross_add, &cross_kv)?;
+            let step = &mut main.step;
+            let (a, b) = std::thread::scope(|s| {
+                let other = s.spawn(|| steps(beside, shape, b, &cross_add, &cross_kv, stop));
+                let a = steps(step, shape, a, &cross_add, &cross_kv, stop);
+                (a, other.join())
+            });
+            let b = b.map_err(|_| "OpenSpeech: a decode failed".to_string())?;
+            return Ok(vec![a?, b?]);
+        }
         let mut decodes = Vec::with_capacity(prompts.len());
         for prompt in prompts {
             stopped()?;
-            decodes.push(self.generate(prompt, &cross_add, &cross_kv, stop)?);
+            decodes.push(generate(
+                &mut self.decoder,
+                shape,
+                prompt,
+                &cross_add,
+                &cross_kv,
+                stop,
+            )?);
         }
         Ok(decodes)
     }
+}
 
-    /// Greedy decoding of one prompt over a window's cross-attention values.
-    fn generate(
-        &mut self,
-        prompt: &[i64],
-        cross_add: &DynValue,
-        cross_kv: &[(String, DynValue)],
-        stop: &dyn Fn() -> bool,
-    ) -> Result<Vec<i64>, String> {
-        let stopped = || {
-            if stop() {
-                Err(STOPPED.to_string())
-            } else {
-                Ok(())
-            }
-        };
-        let p = prompt.len();
-        let layers = self.layers;
+/// Greedy decoding of one prompt over a window's cross-attention values.
+fn generate(
+    decoder: &mut Decoder,
+    shape: &Shape,
+    prompt: &[i64],
+    cross_add: &DynValue,
+    cross_kv: &[(String, DynValue)],
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<i64>, String> {
+    let first = prefill(&mut decoder.prefill, shape, prompt, cross_add, cross_kv)?;
+    steps(&mut decoder.step, shape, first, cross_add, cross_kv, stop)
+}
+
+/// Where a decode stands after its prompt: the prompt's length, the first
+/// generated token and the decoder's past keys and values.
+struct Prefilled {
+    p: usize,
+    next: i64,
+    past: Vec<(String, DynValue)>,
+}
+
+/// The prompt through the prefill graph.
+fn prefill(
+    graph: &mut Session,
+    shape: &Shape,
+    prompt: &[i64],
+    cross_add: &DynValue,
+    cross_kv: &[(String, DynValue)],
+) -> Result<Prefilled, String> {
+    let p = prompt.len();
+    let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue)> = vec![
+        (
+            "tokens".into(),
+            Tensor::from_array(([1usize, p], prompt.to_vec()))
+                .map_err(err)?
+                .into(),
+        ),
+        ("cross_add".into(), cross_add.into()),
+    ];
+    inputs.extend(
+        cross_kv
+            .iter()
+            .map(|(n, v)| (Cow::from(n.as_str()), v.into())),
+    );
+    let mut out = graph.run(inputs).map_err(err)?;
+    let next = next_id(&out)?;
+    let past = presents(&mut out, shape.layers)?;
+    Ok(Prefilled { p, next, past })
+}
+
+/// One token per step graph run from where the prefill left the decode,
+/// until `<|eot|>` or the token limit.
+fn steps(
+    graph: &mut Session,
+    shape: &Shape,
+    from: Prefilled,
+    cross_add: &DynValue,
+    cross_kv: &[(String, DynValue)],
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<i64>, String> {
+    let stopped = || {
+        if stop() {
+            Err(STOPPED.to_string())
+        } else {
+            Ok(())
+        }
+    };
+    let Prefilled {
+        p,
+        mut next,
+        mut past,
+    } = from;
+    let layers = shape.layers;
+    let mut ids = Vec::new();
+    let mut t = p as i64;
+    loop {
+        ids.push(next);
+        if next == shape.eot || ids.len() >= MAX_NEW {
+            return Ok(ids);
+        }
+        stopped()?;
+        let pos = (shape.max_prompt_pos + t - p as i64)
+            .min(shape.max_prompt_pos + shape.max_text_pos - 1);
         let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue)> = vec![
             (
                 "tokens".into(),
-                Tensor::from_array(([1usize, p], prompt.to_vec()))
+                Tensor::from_array(([1usize, 1], vec![next]))
+                    .map_err(err)?
+                    .into(),
+            ),
+            (
+                "pos".into(),
+                Tensor::from_array(([1usize], vec![pos]))
                     .map_err(err)?
                     .into(),
             ),
             ("cross_add".into(), cross_add.into()),
         ];
+        inputs.extend(past.iter().map(|(n, v)| (Cow::from(n.as_str()), v.into())));
         inputs.extend(
             cross_kv
                 .iter()
                 .map(|(n, v)| (Cow::from(n.as_str()), v.into())),
         );
-        let mut out = self.prefill.run(inputs).map_err(err)?;
-        let mut next = next_id(&out)?;
-        let mut past = presents(&mut out, layers)?;
+        let mut out = graph.run(inputs).map_err(err)?;
+        next = next_id(&out)?;
+        let presents = presents(&mut out, layers)?;
         drop(out);
-
-        let mut ids = Vec::new();
-        let mut t = p as i64;
-        loop {
-            ids.push(next);
-            if next == self.vocab.eot || ids.len() >= MAX_NEW {
-                return Ok(ids);
-            }
-            stopped()?;
-            let pos = (self.max_prompt_pos + t - p as i64)
-                .min(self.max_prompt_pos + self.max_text_pos - 1);
-            let mut inputs: Vec<(Cow<str>, ort::session::SessionInputValue)> = vec![
-                (
-                    "tokens".into(),
-                    Tensor::from_array(([1usize, 1], vec![next]))
-                        .map_err(err)?
-                        .into(),
-                ),
-                (
-                    "pos".into(),
-                    Tensor::from_array(([1usize], vec![pos]))
-                        .map_err(err)?
-                        .into(),
-                ),
-                ("cross_add".into(), cross_add.into()),
-            ];
-            inputs.extend(past.iter().map(|(n, v)| (Cow::from(n.as_str()), v.into())));
-            inputs.extend(
-                cross_kv
-                    .iter()
-                    .map(|(n, v)| (Cow::from(n.as_str()), v.into())),
-            );
-            let mut out = self.step.run(inputs).map_err(err)?;
-            next = next_id(&out)?;
-            let presents = presents(&mut out, layers)?;
-            drop(out);
-            past = presents;
-            t += 1;
-        }
+        past = presents;
+        t += 1;
     }
 }
 

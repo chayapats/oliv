@@ -99,6 +99,18 @@ fn threads() -> usize {
         .min(8)
 }
 
+/// Whether a dictation types the plain words (`hear`); `OLIV_OPENSPEECH_PLAIN=0`
+/// gives the old path for evaluation.
+fn plain() -> bool {
+    std::env::var("OLIV_OPENSPEECH_PLAIN").as_deref() != Ok("0")
+}
+
+/// Threads for the second step graph: half of [`threads`], as both decodes
+/// share the performance cores while they run together.
+fn beside_threads() -> usize {
+    (threads() / 2).max(1)
+}
+
 fn with_engine<T>(
     f: impl FnOnce(&mut oliv_openspeech::Engine) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -106,7 +118,13 @@ fn with_engine<T>(
     if loaded.is_none() {
         let (dir, tokenizer) = model_files().ok_or("OpenSpeech model not downloaded")?;
         oliv_openspeech::init(&dylib()?)?;
-        *loaded = Some(oliv_openspeech::Engine::load(&dir, &tokenizer, threads())?);
+        let mut engine = oliv_openspeech::Engine::load(&dir, &tokenizer, threads())?;
+        // A dictation decodes twice (`hear`): with a second step graph the
+        // two run at once, the same words in about the time of one.
+        if plain() {
+            engine.load_beside(&dir, beside_threads())?;
+        }
+        *loaded = Some(engine);
     }
     f(loaded.as_mut().unwrap())
 }
@@ -142,7 +160,7 @@ pub enum Preview {
 
 /// The newest audio to text for the live preview, with the model the final
 /// pass uses (same windows and options), given up when `stop` says so.
-pub fn preview(samples: &[f32], stop: &dyn Fn() -> bool) -> Result<Preview, String> {
+pub fn preview(samples: &[f32], stop: &(dyn Fn() -> bool + Sync)) -> Result<Preview, String> {
     let mut loaded = LOADED.lock().map_err(|_| "OpenSpeech state unavailable")?;
     let Some(engine) = loaded.as_mut() else {
         return Ok(Preview::NotLoaded);
@@ -165,9 +183,9 @@ fn hear(
     samples: &[f32],
     language: Option<&str>,
     preview: bool,
-    stop: &dyn Fn() -> bool,
+    stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<String>, String> {
-    let plain = std::env::var("OLIV_OPENSPEECH_PLAIN").as_deref() != Ok("0");
+    let plain = plain();
     let options = oliv_openspeech::Options {
         language: language.map(str::to_string),
         pnc: !(plain && preview),
