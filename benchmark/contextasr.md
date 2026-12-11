@@ -137,6 +137,8 @@ pretraining data, so absolute numbers on `a-`/`c-` are not contamination-free.
 
 ## Results (2026-10-11)
 
+These results, and those in [Names on screen](#names-on-screen-2026-11), were measured with Typhoon Whisper Turbo, OLIV's default engine before 0.2.3. OpenSpeech, the default from 0.2.3, is measured in the [main README](../README.md#how-accurate-is-it).
+
 All 2,062 utterances, standard conditions (7,864 pairs per configuration),
 typhoon-turbo-mlx (`chayapats/typhoon-whisper-turbo-mlx@1631224`), Gemma 4 E2B
 4-bit (`mlx-community/gemma-4-e2b-it-4bit@2387675`), prompt v2, Apple M4 Pro,
@@ -267,6 +269,8 @@ difference is attributable to it.
 - Real speech may be in Whisper's pretraining data; TTS speech is 67% of the set.
 
 ## Names on screen (2026-11)
+
+Measured with Typhoon Whisper Turbo. For OpenSpeech, see the [main README](../README.md#names-on-screen).
 
 The Mac app can read the focused window's text at push-to-talk and use the
 names in it for that one dictation ([#25](https://github.com/chayapats/oliv/issues/25)).

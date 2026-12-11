@@ -8,11 +8,17 @@ Sparkle appcast's release notes, so keep entries short and end-user readable.
 ## [Unreleased]
 - **OpenSpeech is the default speech engine.** VISAI OpenSpeech, a Thai–English
   speech model, runs on your Mac's CPU, downloads about 0.55 GB instead of
-  1.5 GB, and has your text ready a median 0.14 s after recording ends on an
+  1.5 GB, and has your text ready a median 0.22 s after recording ends on an
   M4 Pro, against 1.0 s with Typhoon Whisper Turbo. On our own recordings
-  Typhoon is still more accurate once cleanup has run (97% against 91% meaning
-  match), so it stays one click away in Settings › Dictation engine. If Groq
-  fails, OLIV now retries on OpenSpeech.
+  Typhoon is still a little more accurate once cleanup has run (97% against 95%
+  meaning match), so it stays one click away in Settings › Dictation engine.
+  If Groq fails, OLIV now retries on OpenSpeech.
+- **OpenSpeech types plain words.** It reads each stretch of speech a second
+  time without punctuation and capitals, and OLIV types those words; names keep
+  the capitals of the first reading. On our recordings this raised meaning
+  match from 91% to 95%. The second reading runs beside the first, so the
+  speech step takes about a quarter less time than running them one after the
+  other.
 - **Report a wrong result.** On the Mac, choose **Recent… ▸ Report a Wrong
   Result**; on iPhone, use the button under a result or in History. You see
   and edit the report first, then it opens as a prefilled GitHub issue in your

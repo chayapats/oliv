@@ -39,7 +39,7 @@ Then you fix every word by hand. OLIV writes those words in English, leaves your
 
 - 🇹🇭 **Built for Thai + English.** [VISAI OpenSpeech](https://huggingface.co/VISAI-AI/visai-openspeech-offline-flash-preview), a Thai–English speech model, plus a cleanup step that restores English tech words and formats Thai. *(new in 0.2.3)*
 - 🔒 **Local by default.** After a one-time model download of about 4 GB, dictation works offline and your audio stays on your Mac.
-- ⚡ **Fast.** With OpenSpeech, text is ready a median 0.14 s after OLIV stops listening, which is a fifth of a second after you let go; about 0.7 s when the cleanup model steps in. Measured on an M4 Pro. *(new in 0.2.3)*
+- ⚡ **Fast.** With OpenSpeech, text is ready a median 0.22 s after OLIV stops listening, which it does a fifth of a second after you let go; about 1 s when the cleanup model steps in. Measured on an M4 Pro. *(new in 0.2.3)*
 - ⌨️ **Works in any app.** Slack, VS Code, Terminal with Claude Code, Notes, a browser: OLIV pastes wherever your cursor is.
 - 👀 **See your words as you speak.** The pill shows what OLIV has heard while you hold the key, so you know early if it misheard. *(new in 0.2.3)*
 - ✍️ **Edit by voice.** Select text and say "ทำให้สุภาพขึ้น", or speak Thai and get English. Both run on your Mac. *(new in 0.2.3)*
@@ -51,7 +51,7 @@ Then you fix every word by hand. OLIV writes those words in English, leaves your
 
 > **0.2.3 isn't released yet.** The download above is 0.2.2, which uses Typhoon Whisper Turbo. Everything marked *new in 0.2.3* is in this repository and arrives with the next release; until then you can [build it from source](#build-from-source).
 
-- **OpenSpeech is the default speech engine.** [VISAI OpenSpeech](https://huggingface.co/VISAI-AI/visai-openspeech-offline-flash-preview) runs on the CPU with ONNX Runtime and downloads about 0.55 GB, against 1.5 GB for Typhoon Whisper Turbo. Text is ready a median 0.14 s after recording ends, against 1.0 s with Typhoon. On its own it hears Thai–English speech better, but on our own recordings Typhoon is still ahead once OLIV's cleanup has run (97% against 91% meaning match). Typhoon is one click away: see [How accurate is it?](#how-accurate-is-it) and the [FAQ](#faq).
+- **OpenSpeech is the default speech engine.** [VISAI OpenSpeech](https://huggingface.co/VISAI-AI/visai-openspeech-offline-flash-preview) runs on the CPU with ONNX Runtime and downloads about 0.55 GB, against 1.5 GB for Typhoon Whisper Turbo. Text is ready a median 0.22 s after recording ends, against 1.0 s with Typhoon. OpenSpeech reads each stretch of speech a second time without punctuation and capitals, and OLIV types those plain words, which raised meaning match on our own recordings from 91% to 95%. Typhoon is still a little ahead there once OLIV's cleanup has run (97% against 95%), and it's one click away: see [How accurate is it?](#how-accurate-is-it) and the [FAQ](#faq).
 - **[See your words as you speak](#see-your-words-as-you-speak).** While you hold the key, the pill shows what OLIV has heard so far, with every on-device engine. On by default; the text OLIV types still comes from the full pass after you let go, and arrives as fast as with previews off.
 - **[Voice editing](#voice-editing).** *Command mode* rewrites the text you select from a spoken instruction. *Speak Thai, type English* translates your dictation. Both are off by default.
 - **[Names on screen](#names-on-screen).** Optional: OLIV reads the window you're dictating into and spells the names it shows, for that one dictation. That text never leaves your Mac.
@@ -74,34 +74,34 @@ Every change is in the [changelog](CHANGELOG.md).
 1. **Speak.** Hold the push-to-talk key (Right ⌥ by default). A small pill shows that OLIV is listening, which engine it's using and the words it has heard so far. OLIV keeps listening for a fifth of a second after you let go, so your last word isn't cut off.
 2. **Transcribe.** OpenSpeech runs on the CPU with [ONNX Runtime](https://github.com/microsoft/onnxruntime). Typhoon Whisper Turbo, Pathumma and Whisper large-v3 run on the GPU with [MLX](https://github.com/ml-explore/mlx).
 3. **Fix known words.** A Rust core applies a built-in dictionary, sound-alike matching, number and `ๆ` formatting, and your Dictionary. With Names on screen on, names from the window you're typing into count too, ranked below your Dictionary.
-4. **Restore English.** When English jargon came out in Thai script, a small on-device language model, [Gemma E2B](https://huggingface.co/mlx-community/gemma-4-e2b-it-4bit), writes it in English. Guards put back Thai the model rewrote, such as a changed number or a Thai name spelled in English. The model runs only when a transcript may need it: with OpenSpeech, on 95 of our 264 test clips. The rest skip it, which is why most dictations take a fraction of a second.
+4. **Restore English.** When English jargon came out in Thai script, a small on-device language model, [Gemma E2B](https://huggingface.co/mlx-community/gemma-4-e2b-it-4bit), writes it in English. Guards put back Thai the model rewrote, such as a changed number or a Thai name spelled in English. The model runs only when a transcript may need it: with OpenSpeech, on 87 of our 264 test clips. The rest skip it, which is why most dictations take a fraction of a second.
 5. **Paste.** The text appears at your cursor. In apps you mark as verbatim, OLIV pastes the raw transcript.
 
 ## How accurate is it?
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/chart-dark.png">
-  <img src="docs/img/readme/chart-light.png" alt="Bar chart of phrases with the right meaning on 194 everyday Thai–English clips, each speech model alone and then with OLIV's cleanup. OpenSpeech, OLIV's default: 85% then 93%. Typhoon Turbo, an OLIV option: 77% then 97%. Whisper large-v3 on the Mac: 84% then 89%. Groq-hosted Whisper large-v3: 85% then 91%. Pathumma: 60% then 86%. OpenSpeech and Typhoon measured on 11 December 2026; the other engines' 28 October transcripts run again through today's cleanup." width="100%">
+  <img src="docs/img/readme/chart-light.png" alt="Bar chart of phrases with the right meaning on 194 everyday Thai–English clips, each speech model alone and then with OLIV's cleanup. OpenSpeech, OLIV's default: 88% then 96%. Typhoon Turbo, an OLIV option: 77% then 97%. Whisper large-v3 on the Mac: 84% then 89%. Groq-hosted Whisper large-v3: 85% then 91%. Pathumma: 60% then 86%. OpenSpeech and Typhoon measured on 11 December 2026; the other engines' 28 October transcripts run again through today's cleanup." width="100%">
 </picture>
 
-Measured on 11 December 2026 on an M4 Pro: OLIV 0.2.3 with each on-device engine, one after another, on the same recordings.
+Measured on 11 December 2026 on an M4 Pro with OLIV 0.2.3, each on-device engine on the same recordings. OpenSpeech was measured last, with the current build; Typhoon was not measured again.
 
 | Test set | OpenSpeech (default) | Typhoon Whisper Turbo | Clips |
 |---|---:|---:|---:|
-| Everyday speech (tuning set) | 93% (85% without cleanup) | 97% (77%) | 194 |
-| **Held out** (new jargon, never used for tuning) | **90%** (83%) | **95%** (60%) | 40 |
-| Confirmation | 83% (63%) | 97% (47%) | 30 |
-| All | 91% (82%) | 97% (71%) | 264 |
-| Median time to text once recording ends | 0.14 s | 1.0 s | 264 |
+| Everyday speech (tuning set) | 96% (88% without cleanup) | 97% (77%) | 194 |
+| **Held out** (new jargon, never used for tuning) | **95%** (88%) | **95%** (60%) | 40 |
+| Confirmation | 87% (73%) | 97% (47%) | 30 |
+| All | 95% (86%) | 97% (71%) | 264 |
+| Median time to text once recording ends | 0.22 s | 1.0 s | 264 |
 
 In the chart, Whisper large-v3, Groq and Pathumma are their 28 October transcripts run through today's cleanup (with 0.2.2's cleanup they scored 90%, 91% and 88%).
 
-- **OpenSpeech hears better; Typhoon ends up ahead.** Before cleanup, OpenSpeech wins on every set. After cleanup, Typhoon does. OLIV's cleanup is good at Typhoon's usual mistake, English jargon written in Thai script. OpenSpeech more often hears an English term as a different word or drops it, and cleanup can't restore what was never heard: running the language model on every Thai dictation, not only when needed, raised OpenSpeech only from 91% to 92%.
-- **Word for word they are even.** Word error rate over all 264 clips: OpenSpeech 14.4%, Typhoon 14.7%. The gap in meaning comes from a few English terms that change it.
-- **OpenSpeech is the default for speed and size.** Its transcripts needed the language model on 95 of 264 clips (Typhoon's on 137). Its median is 0.14 s, and 0.68 s when the model ran; Typhoon's is 1.0 s.
-- **Cleanup still matters.** On the held-out set without cleanup: 83% with OpenSpeech, 60% with Typhoon.
-- **Names on a public benchmark.** On [Thai ContextASR Bench](https://huggingface.co/datasets/wayu-ai/thai-contextasr-bench) (2,062 utterances, many voices), OLIV with OpenSpeech recognizes 62% of the names and terms on a supplied list, against 43% without the list ([method](benchmark/contextasr.md)).
-- **Other voices.** On FLEURS Thai (237 recordings of 80 sentences, read by several people), 97.0% kept their meaning with OpenSpeech and 96.2% with Typhoon, after cleanup. The exact wording varies with the voice ([details](benchmark/speakers.md)).
+- **OpenSpeech hears better; Typhoon is still a little ahead after cleanup.** Before cleanup, OpenSpeech wins on every set. After cleanup, Typhoon is ahead on the everyday and confirmation sets, and the two are even on the held-out set. OLIV's cleanup is good at Typhoon's usual mistake, English jargon written in Thai script. OpenSpeech more often hears an English term as a different word or drops it, and cleanup can't restore what was never heard: running the language model on every Thai dictation, not only when needed, raised OpenSpeech by only one of the 194 everyday clips.
+- **Word for word, OpenSpeech is ahead.** Word error rate over all 264 clips: OpenSpeech 13.0%, Typhoon 14.7%. The gap in meaning comes from a few English terms that change it.
+- **OpenSpeech is the default for speed and size.** Its transcripts needed the language model on 87 of 264 clips (Typhoon's on 137). Its median is 0.22 s, and 0.96 s when the model ran; Typhoon's is 1.0 s, and 1.1 s when the model ran. The Mac was busier during the OpenSpeech run than during Typhoon's.
+- **Cleanup still matters.** On the held-out set without cleanup: 88% with OpenSpeech, 60% with Typhoon.
+- **Names on a public benchmark.** On [Thai ContextASR Bench](https://huggingface.co/datasets/wayu-ai/thai-contextasr-bench) (2,062 utterances, many voices), OLIV with OpenSpeech recognizes 63% of the names and terms on a supplied list, against 43% without the list ([method](benchmark/contextasr.md)).
+- **Other voices.** On FLEURS Thai (237 recordings of 80 sentences, read by several people), 96.2% kept their meaning with Typhoon and 95.4% with OpenSpeech, after cleanup. OpenSpeech scored 97.0% here before OLIV typed its plain words; on the full FLEURS Thai test set (1,021 recordings) that change made no real difference (92.7% before, 92.6% after). The exact wording varies with the voice ([details](benchmark/speakers.md)).
 
 **Limits.** "Meaning match" is LaBSE similarity of at least 0.80, not word-for-word accuracy. Every clip in the private sets above was recorded by one speaker, the developer, on one Mac, and OLIV's rules were first tuned on Typhoon's transcripts of the everyday set. Recordings by other people on their own Macs and in noisy rooms are still to come ([#18](https://github.com/chayapats/oliv/issues/18)). Names and numbers can be wrong even when the meaning counts as a match, so check before you send.
 
@@ -155,7 +155,7 @@ Optional and off by default: turn on **Settings ▸ Text cleanup ▸ Spell names
 - The text stays in memory on your Mac for that dictation. It is never saved, logged or sent, not even with Groq, which still gets only your audio.
 - It skips password fields, password managers and verbatim apps, and doesn't run while secure input is on. It isn't used for Command mode, nor with the OLIV API engine, whose cleanup runs on the server. It needs Text cleanup on.
 - Electron apps such as Slack's desktop app, Discord and VS Code show little of their text to Accessibility unless an app switches on their accessibility mode (`AXManualAccessibility`). OLIV doesn't, so it sees little there. Native apps such as Mail, Messages, Notes and TextEdit, and web pages in Safari, work. Chrome hasn't been tested.
-- On [Thai ContextASR Bench](benchmark/contextasr.md#names-on-screen-2026-11), with each utterance's list of names shown as the window's text, OLIV with OpenSpeech recognized 57% of the listed names, against 43% with no list. With a window of only unrelated names, 1 of 2,062 utterances came out worse.
+- On [Thai ContextASR Bench](benchmark/contextasr.md#names-on-screen-2026-11), with each utterance's list of names shown as the window's text, OLIV with OpenSpeech recognized 58% of the listed names, against 43% with no list. With a window of only unrelated names, 1 of 2,062 utterances came out worse.
 
 The example in the picture is from OLIV's tests: one transcript, with and without ณรงค์พงษ์ on screen.
 
@@ -233,12 +233,12 @@ Add the time to transcribe what you say. "Shorter" often trims only a little, an
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme/ways-to-run-dark.png">
-  <img src="docs/img/readme/ways-to-run-light.png" alt="Three ways to run OLIV. One, on your Mac (default): OpenSpeech, the Rust core and Gemma run on the Mac, no internet needed, audio goes nowhere, about 4 GB download once, 93% meaning match, needs an Apple Silicon Mac. Two, your own OLIV server: Mac, Linux, Windows and iPhone send audio to your GPU server, no model download on clients, Dictionary synced across devices, needs Linux with an NVIDIA GPU. Three, Groq for speech-to-text: audio goes to Groq, optional Gemma cleanup on the Mac, about 3.3 GB download or none, 91% meaning match with cleanup and 85% without, needs a Groq API key." width="100%">
+  <img src="docs/img/readme/ways-to-run-light.png" alt="Three ways to run OLIV. One, on your Mac (default): OpenSpeech, the Rust core and Gemma run on the Mac, no internet needed, audio goes nowhere, about 4 GB download once, 96% meaning match, needs an Apple Silicon Mac. Two, your own OLIV server: Mac, Linux, Windows and iPhone send audio to your GPU server, no model download on clients, Dictionary synced across devices, needs Linux with an NVIDIA GPU. Three, Groq for speech-to-text: audio goes to Groq, optional Gemma cleanup on the Mac, about 3.3 GB download or none, 91% meaning match with cleanup and 85% without, needs a Groq API key." width="100%">
 </picture>
 
 | | Your audio goes to | Model download on the Mac | Meaning match |
 |---|---|---|---:|
-| **On your Mac** (default) | Nowhere | About 4 GB, once | 93% with OpenSpeech, 97% with Typhoon |
+| **On your Mac** (default) | Nowhere | About 4 GB, once | 96% with OpenSpeech, 97% with Typhoon |
 | **Your own OLIV server** | Your server | None | – |
 | **Groq** | Groq | About 3.3 GB for cleanup, or none | 91% with cleanup, 85% without |
 
@@ -324,7 +324,7 @@ The [OLIV desktop client](desktop/README.md) runs on Linux (Hyprland/Wayland) an
 <details>
 <summary><b>Is OLIV a free alternative to Wispr Flow or Superwhisper for Thai?</b></summary>
 
-Yes. It's free, open source and focused on Thai mixed with English. On our 264-clip Thai–English set, [Wispr Flow](https://chayapats.github.io/oliv/oliv-vs-wispr.html) kept the meaning of 93% of clips (28 October 2026). OLIV 0.2.3 keeps 91% with its default engine, OpenSpeech, and 97% with Typhoon Whisper Turbo (11 December 2026, same recordings). Wispr is ahead on dense jargon: 100% of the heavy-mix clips, against 86% with OpenSpeech and 98% with Typhoon. OLIV is ahead on spoken numbers and line breaks, partly a matter of style. OLIV is quicker: with OpenSpeech, a median 0.14 s once it stops listening, a fifth of a second after you let go; Wispr took 1.4 s from release. Wispr runs in the cloud; OLIV runs on your Mac. One speaker, each tested once.
+Yes. It's free, open source and focused on Thai mixed with English. On our 264-clip Thai–English set, [Wispr Flow](https://chayapats.github.io/oliv/oliv-vs-wispr.html) kept the meaning of 93% of clips (28 October 2026). OLIV 0.2.3 keeps 95% with its default engine, OpenSpeech, and 97% with Typhoon Whisper Turbo (11 December 2026, same recordings). Wispr is ahead on dense jargon: 100% of the heavy-mix clips, against 92% with OpenSpeech and 98% with Typhoon. OLIV is ahead on spoken numbers and line breaks, partly a matter of style. OLIV is quicker: with OpenSpeech, a median 0.22 s after it stops listening, which it does a fifth of a second after you let go; Wispr took 1.4 s from release. Wispr runs in the cloud; OLIV runs on your Mac. One speaker, each tested once.
 </details>
 
 <details>
@@ -332,8 +332,8 @@ Yes. It's free, open source and focused on Thai mixed with English. On our 264-c
 
 Both run on your Mac; switch in **Settings ▸ Dictation engine**.
 
-- **OpenSpeech** (default) is the quick, light one: a median 0.14 s to text, about 0.55 GB to download, and it runs on the CPU, leaving the GPU free. It hears speech better before cleanup (82% against 71% on our 264 clips) and did a little better on other people's voices (FLEURS Thai: 97.0% against 96.2%).
-- **Typhoon Whisper Turbo** is the more accurate one on our own recordings once cleanup has run: 97% against 91%, and 95% against 90% on the held-out set. It's strongest when you pack Thai sentences with English tech terms. It takes a median 1.0 s, downloads about 1.5 GB and runs on the GPU.
+- **OpenSpeech** (default) is the quick, light one: a median 0.22 s to text, about 0.55 GB to download, and it runs on the CPU, leaving the GPU free. It hears speech better before cleanup (86% against 71% on our 264 clips) and gets more words right (word error rate 13.0% against 14.7%).
+- **Typhoon Whisper Turbo** is a little more accurate on our own recordings once cleanup has run: 97% against 95%; on the held-out set both score 95%. It also did a little better on other people's voices (FLEURS Thai: 96.2% against 95.4%). It's strongest when you pack Thai sentences with English tech terms. It takes a median 1.0 s, downloads about 1.5 GB and runs on the GPU.
 
 Our recordings come from one speaker, and OLIV's rules were first tuned on Typhoon, so try both with your own voice.
 </details>

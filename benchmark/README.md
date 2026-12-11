@@ -23,6 +23,8 @@ but loses private-corpus meaning match; the installed app keeps MLX + Gemma.
 
 ## Production baseline (OLIV 0.2.2, 28 October 2026)
 
+In OLIV 0.2.2 the default speech engine is Typhoon Whisper Turbo. OLIV 0.2.3 makes VISAI OpenSpeech the default; its figures are in the [main README](../README.md#how-accurate-is-it).
+
 Every engine below was re-run one after another on the same Mac (M4 Pro), with
 OLIV 0.2.2's cleanup. "Meaning match" is the share of clips whose LaBSE
 similarity to the reference is at least 0.80.
@@ -36,7 +38,7 @@ similarity to the reference is at least 0.80.
 
 | Speech engine (194 everyday clips) | Speech model only | + OLIV cleanup |
 |---|---:|---:|
-| **Typhoon Whisper Turbo** (OLIV default, on the Mac) | 77.3% | **97.9%** |
+| **Typhoon Whisper Turbo** (OLIV 0.2.2 default, on the Mac) | 77.3% | **97.9%** |
 | Whisper large-v3 (on the Mac) | 84.0% | 89.7% |
 | Whisper large-v3 (Groq-hosted) | 85.1% | 91.2% |
 | Pathumma (on the Mac) | 60.3% | 87.6% |
