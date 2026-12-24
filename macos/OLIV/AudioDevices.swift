@@ -82,6 +82,21 @@ enum AudioDevices {
         return status == noErr ? deviceID : 0
     }
 
+    /// Is any program using this device right now? For an output: is something
+    /// playing. A program that keeps a silent stream open counts too, and so
+    /// does an answer Core Audio won't give: the caller then does what it does
+    /// with sound.
+    static func isRunning(_ deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var running = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &running)
+        return status != noErr || running != 0
+    }
+
     /// True when this device is a Bluetooth one. Both audio paths care: opening a
     /// Bluetooth MIC costs the headset's A2DP profile, and so can handing a
     /// Bluetooth OUTPUT to the voice-processing unit — see AudioCapture's

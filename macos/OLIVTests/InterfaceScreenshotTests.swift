@@ -234,6 +234,11 @@ final class InterfaceScreenshotTests: XCTestCase {
             app.firstRun.dictationEnded(dictations: 0)
         }))
         try shoot(Scene(name: "first-3-sentence-spoken", arrival: .started, texts: [], prepare: Self.speak))
+        // Spoken into another app: this page is done as well.
+        try shoot(Scene(name: "first-3-sentence-elsewhere", arrival: .started, texts: [], prepare: { app, fixing in
+            Self.speak(app, fixing)
+            app.firstRun.sentence = ""
+        }))
         try shoot(Scene(name: "first-3-cannot-start", arrival: .started, cannotStart: "test", texts: []))
         try shoot(Scene(name: "first-3-cannot-start-trying", arrival: .started, cannotStart: "test", texts: [],
                         prepare: { app, _ in app.startsAgain = true }))

@@ -8,6 +8,31 @@ so keep entries short and free of jargon. Headings, bullets, **bold**, links and
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-24
+
+**สวัสดี!** อัปเดตเล็ก ๆ ให้ OLIV ฟังทันตั้งแต่คำแรก
+ถ้ามาจาก 0.2.2 หลังอัปเดตต้องโหลดเพิ่ม 4.0 GB ครั้งเดียวก่อนถึงจะพิมพ์ได้ เลือกตอนเน็ตดี ๆ นะ
+
+**Hello!** A small update, so that OLIV hears you from your very first word.
+
+- **No more lost first words.** OLIV now starts listening as soon as you hold the
+  key. On macOS 27, its very first try could take three seconds and miss your
+  whole sentence. On older versions, it started a little late every time. There
+  it still needs a moment while your Mac plays music or video.
+- **Say your first sentence in any app.** The button "Start using OLIV" stayed
+  grey if you tried OLIV in another app first.
+- **On macOS 27, "Ignore sound from this Mac" waits for you.** That part of macOS
+  27 gave OLIV no sound at all on the Mac we tested. OLIV turns other sound down
+  while you speak instead. To try it anyway, turn the switch off and on again in
+  Settings.
+
+### Coming from 0.2.2?
+
+- **One download of 4.0 GB, one time only.** OLIV can't type on your Mac until
+  it's there, so pick a moment with good internet and about 5 GB of free space.
+- **Your words, keys and settings stay.** Everything that's new is in the
+  [notes of 0.3.0](https://github.com/chayapats/oliv/releases/tag/v0.3.0).
+
 ## [0.3.0] — 2026-12-24
 
 **สวัสดี!** OLIV มี OLIV X1 ของตัวเองแล้ว และทุกอย่างอยู่ในหน้าต่างเดียว

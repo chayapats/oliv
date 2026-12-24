@@ -298,8 +298,21 @@ final class AudioCaptureTests: XCTestCase {
     // Speakers are where the bleed is, so that is where the canceller goes.
     func testVoiceProcessingUsedForASpeakerLoop() {
         XCTAssertTrue(AudioCapture.shouldUseVoiceProcessing(
-            enabled: true, isSystemDefaultInput: true,
+            enabled: true, soundIsPlaying: true, isSystemDefaultInput: true,
             inputIsBluetooth: false, outputIsBluetooth: false))
+    }
+
+    // With nothing playing there is nothing to cancel, and the unit's slow open
+    // (0.7–0.8 s on macOS 15, about 3 s on 27) would eat the first word.
+    func testSilenceSkipsVoiceProcessing() {
+        XCTAssertFalse(AudioCapture.shouldUseVoiceProcessing(
+            enabled: true, soundIsPlaying: false, isSystemDefaultInput: true,
+            inputIsBluetooth: false, outputIsBluetooth: false))
+    }
+
+    // No such device: Core Audio has no answer, and that counts as sound.
+    func testAnUnreadableOutputCountsAsPlaying() {
+        XCTAssertTrue(AudioDevices.isRunning(0xFFFF_FFF0))
     }
 
     // The toggle is absolute: off means the pre-0.1.10 HAL path, whatever the
@@ -307,7 +320,7 @@ final class AudioCaptureTests: XCTestCase {
     // degrades can get the old capture back.
     func testDisabledMeansNoVoiceProcessing() {
         XCTAssertFalse(AudioCapture.shouldUseVoiceProcessing(
-            enabled: false, isSystemDefaultInput: true,
+            enabled: false, soundIsPlaying: true, isSystemDefaultInput: true,
             inputIsBluetooth: false, outputIsBluetooth: false))
     }
 
@@ -318,7 +331,7 @@ final class AudioCaptureTests: XCTestCase {
     // exact class of silent lie the mic picker exists to end. HAL instead.
     func testNonDefaultInputSkipsVoiceProcessing() {
         XCTAssertFalse(AudioCapture.shouldUseVoiceProcessing(
-            enabled: true, isSystemDefaultInput: false,
+            enabled: true, soundIsPlaying: true, isSystemDefaultInput: false,
             inputIsBluetooth: false, outputIsBluetooth: false),
             "never record a different mic than the one the user picked")
     }
@@ -330,11 +343,11 @@ final class AudioCaptureTests: XCTestCase {
     // cancel in exchange.
     func testBluetoothEitherEndSkipsVoiceProcessing() {
         XCTAssertFalse(AudioCapture.shouldUseVoiceProcessing(
-            enabled: true, isSystemDefaultInput: true,
+            enabled: true, soundIsPlaying: true, isSystemDefaultInput: true,
             inputIsBluetooth: true, outputIsBluetooth: false),
             "a Bluetooth mic must not be handed to the voice unit")
         XCTAssertFalse(AudioCapture.shouldUseVoiceProcessing(
-            enabled: true, isSystemDefaultInput: true,
+            enabled: true, soundIsPlaying: true, isSystemDefaultInput: true,
             inputIsBluetooth: false, outputIsBluetooth: true),
             "Bluetooth playback must keep its A2DP profile while dictating")
     }

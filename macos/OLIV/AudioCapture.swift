@@ -52,8 +52,8 @@
 //
 //   A. ECHO CANCELLATION — the capture unit becomes Apple's VoiceProcessingIO
 //      (AEC + noise suppression), which subtracts what the machine is PLAYING
-//      from what the mic HEARS. It is used only when neither the input nor the
-//      output device is Bluetooth (see shouldUseVoiceProcessing) and it falls
+//      from what the mic HEARS. It is used only while this Mac plays sound and
+//      neither end is Bluetooth (see shouldUseVoiceProcessing), and it falls
 //      back to the plain AUHAL if it won't open, so the worst case is exactly
 //      the pre-0.1.10 capture path.
 //   B. DUCKING — OutputDucker fades the system output down while the mic is
@@ -599,6 +599,7 @@ final class AudioCapture {
         }
         let wantsVoiceProcessing = AudioCapture.shouldUseVoiceProcessing(
             enabled: echoCancellation,
+            soundIsPlaying: AudioDevices.isRunning(AudioDevices.systemDefaultOutputID()),
             isSystemDefaultInput: deviceID == AudioDevices.systemDefaultInputID(),
             inputIsBluetooth: AudioDevices.isBluetooth(deviceID),
             outputIsBluetooth: AudioDevices.isBluetooth(AudioDevices.systemDefaultOutputID()))
@@ -660,8 +661,14 @@ final class AudioCapture {
 
     /// Should this capture use the echo-cancelling unit?
     ///
-    /// Three conditions, each of which was measured rather than assumed:
+    /// Four conditions, each of which was measured rather than assumed:
     ///
+    ///  * `soundIsPlaying` — without sound there is nothing to cancel, and the
+    ///    unit is slow to open: 0.7–0.8 s before the mic runs on macOS 15 (M1
+    ///    Air), on every press, against about 0.1 s for the plain HAL. Whoever
+    ///    speaks at once loses their first word to a canceller with nothing to
+    ///    do. Sound that starts in the middle of a recording is left to the
+    ///    ducking.
     ///  * `isSystemDefaultInput` — THE hard constraint. The voice unit will not
     ///    initialise when its device is bound to an input-only device: every
     ///    configuration that pointed it at "MacBook Pro Microphone" failed with
@@ -682,11 +689,12 @@ final class AudioCapture {
     /// Pure so the policy unit-tests without a device.
     static func shouldUseVoiceProcessing(
         enabled: Bool,
+        soundIsPlaying: Bool,
         isSystemDefaultInput: Bool,
         inputIsBluetooth: Bool,
         outputIsBluetooth: Bool
     ) -> Bool {
-        enabled && isSystemDefaultInput && !inputIsBluetooth && !outputIsBluetooth
+        enabled && soundIsPlaying && isSystemDefaultInput && !inputIsBluetooth && !outputIsBluetooth
     }
 
     /// Do the two conditions the unbound voice unit rests on STILL hold, now

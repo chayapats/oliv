@@ -30,9 +30,9 @@ section="$(printf '%s\n' "$section" | awk '
   { line = $0; sub(/^ +/, "", line); text = (text == "" ? line : text " " line) }
   END { if (text != "") print text }')"
 cat <<EOF
-**ดาวน์โหลด [OLIV.dmg](https://github.com/chayapats/oliv/releases/download/v$VERSION/OLIV.dmg)** เปิดไฟล์ แล้วลาก OLIV ไปใส่ใน Applications จากนั้นเปิด OLIV แล้วทำตามที่หน้าต่างบอก ใช้ได้กับ Mac ชิป M1 ขึ้นไป macOS 14 ขึ้นไป และควรมีที่ว่างสัก 5 GB ใช้ 0.2.2 อยู่แล้ว เลือก **Check for Updates…** ในเมนู OLIV ได้เลย [วิธีใช้ภาษาไทย](https://github.com/chayapats/oliv/blob/main/README.th.md)
+**ดาวน์โหลด [OLIV.dmg](https://github.com/chayapats/oliv/releases/download/v$VERSION/OLIV.dmg)** เปิดไฟล์ แล้วลาก OLIV ไปใส่ใน Applications จากนั้นเปิด OLIV แล้วทำตามที่หน้าต่างบอก ใช้ได้กับ Mac ชิป M1 ขึ้นไป macOS 14 ขึ้นไป และควรมีที่ว่างสัก 5 GB มี OLIV อยู่แล้ว เลือก **Check for Updates…** ในเมนู OLIV ได้เลย [วิธีใช้ภาษาไทย](https://github.com/chayapats/oliv/blob/main/README.th.md)
 
-**Download [OLIV.dmg](https://github.com/chayapats/oliv/releases/download/v$VERSION/OLIV.dmg)**, open it, drag OLIV into Applications, then open OLIV and follow its window. You need a Mac with an M1 chip or newer, macOS 14 or later, and about 5 GB of free space. On 0.2.2 already? Choose **Check for Updates…** in the OLIV menu. [How to use it](https://github.com/chayapats/oliv/blob/main/README.md)
+**Download [OLIV.dmg](https://github.com/chayapats/oliv/releases/download/v$VERSION/OLIV.dmg)**, open it, drag OLIV into Applications, then open OLIV and follow its window. You need a Mac with an M1 chip or newer, macOS 14 or later, and about 5 GB of free space. Have OLIV already? Choose **Check for Updates…** in the OLIV menu. [How to use it](https://github.com/chayapats/oliv/blob/main/README.md)
 
 ---
 $section

@@ -90,6 +90,8 @@ enum MicProbe {
 
         let failures = VoiceProcessingFailures(defaults:
             args.contains("--remember-voice-failures") ? .standard : nil)
+        // Without the memory, the probe always tries the voice unit.
+        if !args.contains("--remember-voice-failures") { failures.reset() }
         let capture = AudioCapture(voiceFailures: failures)
         // EVERY return below leaves through here, and it restores the output
         // volume SYNCHRONOUSLY. `stop()` only starts a 120 ms fade on a private

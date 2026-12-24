@@ -412,7 +412,7 @@ private struct ObstacleStep: View {
     }
 }
 
-/// Done when a dictation has landed in the field.
+/// Done when a dictation has gone through, here or in another app.
 private struct SentenceStep: View {
     @ObservedObject var model: FirstRunModel
     /// The download has just ended here.
@@ -443,7 +443,7 @@ private struct SentenceStep: View {
             }
             Button { model.finish() } label: { Text("Start using OLIV") }
                 .buttonStyle(MainButtonStyle(wide: true))
-                .disabled(!spoke || model.sentence.isEmpty)
+                .disabled(!spoke)
                 .padding(.top, 6)
             // Always: a keyboard without this key would leave nobody a way out.
             if !spoke {
