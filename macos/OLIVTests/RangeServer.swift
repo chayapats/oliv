@@ -93,7 +93,13 @@ final class RangeServer: @unchecked Sendable {
             }
         }
         switch fault {
-        case let .cut(after): send(connection, status, headers, body.prefix(after), close: true)
+        case let .cut(after):
+            send(connection, status, headers, body.prefix(after), close: false)
+            // Closed at once, a busy Mac can lose these bytes with the
+            // connection: nothing to go on from, and no range to ask for.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+            }
         case let .stall(after): send(connection, status, headers, body.prefix(after), close: false)
         default: send(connection, status, headers, body, close: true)
         }
