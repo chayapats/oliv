@@ -22,15 +22,28 @@ enum OLIVMain {
             return
         }
         let args = CommandLine.arguments
+        if args.contains(PermissionProbe.argument) {
+            FileHandle.standardOutput.write(Data(PermissionProbe.answer.utf8))
+            exit(0)
+        }
         if let idx = args.firstIndex(of: "--e2e-file") {
             guard idx + 1 < args.count else {
                 FileHandle.standardError.write(Data("FAIL: --e2e-file needs a wav path\n".utf8))
                 exit(2)
             }
-            // NO cleanup only if the flag is present (parity with the Python
-            // harness's --no-cleanup); cleanup is ON by default.
             let noCleanup = args.contains("--no-cleanup")
-            exit(E2ERunner.run(wavPath: args[idx + 1], cleanup: !noCleanup))
+            var requestedTier: PolisherTier? = nil
+            if let pIdx = args.firstIndex(of: "--profile"), pIdx + 1 < args.count {
+                guard let parsed = PolisherTier(rawValue: args[pIdx + 1]) else {
+                    FileHandle.standardError.write(Data("FAIL: --profile must be x1 or x1-pro\n".utf8))
+                    exit(2)
+                }
+                requestedTier = parsed
+            }
+            exit(E2ERunner.run(wavPath: args[idx + 1], cleanup: !noCleanup, profile: requestedTier))
+        }
+        if args.contains("--download-model") {
+            exit(ModelDownloadRunner.run())
         }
         if args.contains("--mic-probe") {
             exit(MicProbe.run(args: args))
@@ -39,6 +52,7 @@ enum OLIVMain {
             exit(LivePreviewBench.run(args: args))
         }
         // Normal launch: hand off to the SwiftUI App lifecycle.
+        AppLanguage.applyDefault()
         OLIVApp.main()
     }
 }
@@ -184,17 +198,21 @@ enum MicProbe {
 /// Headless STT→cleanup latency harness (NO inject — pasting into a background
 /// job's focus is unsafe, exactly as the Python `--e2e-file` notes).
 enum E2ERunner {
-    static func run(wavPath: String, cleanup: Bool) -> Int32 {
+    static func run(wavPath: String, cleanup: Bool, profile: PolisherTier? = nil) -> Int32 {
         print("=== OLIV Swift end-to-end file test (STT -> cleanup, NO inject) ===\n")
-        // W3-T4: resolve the SAME launch config the live app uses — bundled
-        // native bundled runtime or locally built workers. Print
-        // which one so the packaged e2e can assert it ran on the bundled runtime.
+        let tier = profile ?? .x1
+        let folders = X1Profile.folders
         let launch = SidecarClient.resolveLaunch()
         print("  clip:    \(wavPath)")
         print("  runtime: \(launch.bundled ? "bundled (Rust + native MLX)" : "dev native workers")")
+        print("  profile: \(tier.displayName) (\(tier.rawValue))")
+        print("  models:  \(folders.root.path)")
         print("  worker:  \(launch.command.first ?? "?")")
-        print("  root:    \(launch.root)")
         print("  cleanup: \(cleanup ? "on" : "off")")
+        guard folders.hasSpeech, folders.hasPolisher(tier) else {
+            FileHandle.standardError.write(Data("FAIL: \(tier.displayName) is not in \(folders.root.path). Run with --download-model first.\n".utf8))
+            return 1
+        }
 
         // [1/3] Decode the clip to the exact 16 kHz mono Float32 array the live
         // mic tap produces (the SidecarClient payload contract).
@@ -212,10 +230,11 @@ enum E2ERunner {
         }
         print("  samples=\(samples.count)  duration=\(String(format: "%.2f", Double(samples.count) / 16000))s")
 
-        let client = SidecarClient(command: launch.command, environment: launch.environment)
+        let client = SidecarClient(command: launch.command, environment: launch.environment,
+                                   modelEnvironment: folders.workerEnvironment(tier))
         defer { client.close() }   // reap the child before we exit — no orphan.
 
-        // [2/3] Warm both stages (front-loads model load / first-run download).
+        // [2/3] Warm both stages (loads the models).
         do {
             print("\n[2/3] Warming sidecar (STT + cleanup) ...")
             let t0 = Date()
@@ -233,7 +252,13 @@ enum E2ERunner {
         do {
             print("\n[3/3] Dictate (STT -> cleanup) ...")
             let t0 = Date()
-            result = try client.dictate(samples: samples, cleanup: cleanup)
+            // Match the X1 daily test profile. Never feed personal terms,
+            // Recent or screen context into a public file evaluation.
+            let daily = cleanup
+                && !CommandLine.arguments.contains("--standard-only")
+            print("  X1 daily (Smart, fillers, Thai format): \(daily)")
+            result = try client.dictate(samples: samples, cleanup: cleanup,
+                                        removeFillers: daily, thaiFormat: daily, smart: daily)
             wall = Date().timeIntervalSince(t0)
         } catch {
             FileHandle.standardError.write(Data("FAIL: dictate failed (utterance lost): \(error)\n".utf8))
@@ -253,5 +278,39 @@ enum E2ERunner {
         }
         print("\n=== e2e file done ===")
         return 0
+    }
+}
+
+/// `--download-model`: get the OLIV X1 model without the window, as the app
+/// does (it goes on where an earlier download stopped), printing the progress.
+enum ModelDownloadRunner {
+    static func run() -> Int32 {
+        MainActor.assumeIsolated {
+            let store = ModelStore.shared
+            print("model folder: \(X1Profile.folders.root.path)")
+            var shown = ""
+            func show(_ line: String) {
+                guard line != shown else { return }
+                shown = line
+                print(line)
+                fflush(stdout)
+            }
+            store.startDownload()
+            while true {
+                switch store.state {
+                case .ready:
+                    show("ready")
+                    return 0
+                case let .failed(failure) where failure != .offline:
+                    show("failed: \(failure)")
+                    return 1
+                case let .downloading(received, total): show("downloading \(100 * received / max(total, 1))%")
+                case .paused, .failed: show("no connection; trying again by itself")
+                case .verifying: show("checking the files")
+                case .missing: show("starting")
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            }
+        }
     }
 }

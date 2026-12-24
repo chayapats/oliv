@@ -8,15 +8,22 @@
 //   OLIV --live-preview-bench --manifest m.jsonl --audio-root dir
 //        [--offset 0] [--stride 1] [--limit 0] [--engine typhoon-turbo-mlx]
 //        [--gap 1.0] [--keep-on] [--aa] [--legacy] [--score-dir DIR] [--out results.json]
+//        [--min-interval S] [--max-busy F] [--trace FILE]
 //
 // Prints aggregates only. --out gets per-clip numbers (ids, timings, whether
 // the two finals were byte-identical) — never transcripts. --keep-on stops the
 // governor from turning previews off, to measure their raw cost. --aa runs
 // both arms with previews off: the noise floor of the comparison itself.
 // --legacy previews as before #46 (full 30 s encode, raw text, 1–3 s apart),
-// for before/after numbers from one build. --score-dir writes the last preview
+// for before/after numbers from one build. Previews are paced as the app paces
+// them; --min-interval / --max-busy change the fastest cadence and busy share,
+// to try other pacing. The CPU time previews took is summed when the worker
+// reports it. --score-dir writes the last preview
 // shown before each release next to that clip's final, as `oliv-dev score` /
-// `semantic` input (transcripts: keep it private and local).
+// `semantic` input (transcripts: keep it private and local). --trace writes
+// every line the pill was given in the measured holds, from when it was given
+// (seconds since the key went down), then each clip's final, as JSON lines
+// (transcripts too: keep it private and local).
 // Exits 1 when a clip failed or a clip's two finals differ.
 //
 // First-word latency is from the clip's speech onset (the first 20 ms frame
@@ -40,6 +47,8 @@ enum LivePreviewBench {
         var final: String
         var stats: LivePreviewSession.Stats?
         var load: Double
+        /// CPU seconds the worker reported for this hold's previews.
+        var previewCPU: Double = 0
         /// The last preview shown before release (never printed).
         var lastShown: String?
     }
@@ -141,7 +150,7 @@ enum LivePreviewBench {
         let offset = Int(value("--offset") ?? "") ?? 0
         let stride = max(1, Int(value("--stride") ?? "") ?? 1)
         let limit = Int(value("--limit") ?? "") ?? 0
-        let engine = value("--engine") ?? SidecarClient.defaultEngine
+        let engine = value("--engine") ?? OLIVSettings.Engine.turbo.id
         let gap = Double(value("--gap") ?? "") ?? 1.0
         let control = args.contains("--aa")
         var mode = args.contains("--legacy") ? Mode.legacy : Mode.current
@@ -149,6 +158,8 @@ enum LivePreviewBench {
             mode.policy.slowLimit = .max
             mode.policy.releaseWaitLimit = .max
         }
+        if let seconds = Double(value("--min-interval") ?? "") { mode.policy.minInterval = seconds }
+        if let share = Double(value("--max-busy") ?? "") { mode.policy.maxBusyFraction = share }
         let policy = mode.policy
 
         let clips: [Clip]
@@ -163,7 +174,8 @@ enum LivePreviewBench {
             + "\(clips.count) clips, engine \(engine)\(args.contains("--legacy") ? ", previews as before #46" : "") ===")
         print("  load averages at start: \(loadAverages())")
 
-        let client = SidecarClient(command: launch.command, environment: launch.environment)
+        let client = SidecarClient(command: launch.command, environment: launch.environment,
+                                   modelEnvironment: X1Profile.folders.workerEnvironment(.x1))
         defer { client.close() }
         do {
             _ = try client.warm(engine: engine, cleanup: true)
@@ -172,6 +184,7 @@ enum LivePreviewBench {
             return 1
         }
         let (warmUp, pacer) = pacers(policy: policy)
+        let trace = value("--trace").map { _ in PreviewTrace() }
         // Warm the GPU kernels for both paths once; not measured.
         _ = try? hold(clips[0], previews: true, engine: engine, client: client, pacer: warmUp, mode: mode)
 
@@ -182,6 +195,7 @@ enum LivePreviewBench {
         var finalSTT: [Double] = [], skipped: [String: Int] = [:], realTimeFactors: [Double] = []
         var firstWord: [Double] = [], cadence: [Double] = [], noneShown = 0
         var releaseJump: [(id: String, final: String, preview: String)] = []
+        var previewCPU = 0.0, heldSeconds = 0.0
         var outcome = Outcome()
         for (index, clip) in clips.enumerated() {
             do {
@@ -189,7 +203,7 @@ enum LivePreviewBench {
                 for previews in index % 2 == 0 ? [false, true] : [true, false] {
                     Thread.sleep(forTimeInterval: gap)
                     runs[previews] = try hold(clip, previews: previews && !control, engine: engine,
-                                              client: client, pacer: pacer, mode: mode)
+                                              client: client, pacer: pacer, mode: mode, trace: trace)
                 }
                 guard let a = runs[false], let b = runs[true] else {
                     outcome.failedClips += 1
@@ -202,6 +216,8 @@ enum LivePreviewBench {
                 let stats = b.stats ?? LivePreviewSession.Stats()
                 started += stats.started; shown += stats.shown; skippedBusy += stats.skippedBusy
                 previewSeconds += stats.previewSeconds
+                previewCPU += b.previewCPU
+                heldSeconds += clip.seconds
                 realTimeFactors += zip(stats.previewSeconds, stats.previewAudioSeconds).map { $0 / $1 }
                 finalSTT.append(a.sttSeconds)
                 skipped.merge(stats.skipped, uniquingKeysWith: +)
@@ -225,7 +241,7 @@ enum LivePreviewBench {
                              "load_off": a.load, "load_on": b.load,
                              "speech_onset": onset as Any? ?? NSNull(),
                              "first_word": clipFirstWord as Any? ?? NSNull(), "shown_at": stats.shownAt,
-                             "preview_seconds": stats.previewSeconds])
+                             "preview_seconds": stats.previewSeconds, "preview_cpu": b.previewCPU])
                 print(String(format: "  %3d/%d  off %4.0f ms  on %4.0f ms  previews %d%@%@",
                              index + 1, clips.count, a.latency * 1000, b.latency * 1000, stats.started,
                              stats.inFlightAtStop ? "  in flight at release" : "",
@@ -255,6 +271,8 @@ enum LivePreviewBench {
             "load1": stats(loads), "previews_still_on": pacer.isEnabled, "final_interval": pacer.interval,
             "first_word": stats(firstWord), "cadence": stats(cadence), "holds_without_preview": noneShown,
             "failed_clips": outcome.failedClips, "differing_finals": outcome.differingFinals,
+            "preview_cpu_seconds": previewCPU, "held_seconds": heldSeconds,
+            "min_interval": policy.minInterval, "max_busy": policy.maxBusyFraction,
         ]
         print("\n  clips: \(off.count)")
         print("  release → text, previews off: \(ms(off))")
@@ -264,6 +282,11 @@ enum LivePreviewBench {
         print("  previews: \(started) started, \(shown) shown, \(skippedBusy) ticks skipped while one ran; "
             + "each \(ms(previewSeconds)); without text: \(skipped.sorted { $0.key < $1.key })")
         print("  the final pass's own STT (previews off): \(ms(finalSTT))")
+        if previewCPU > 0, heldSeconds > 0 {
+            print(String(format: "  preview CPU (worker, all threads): %.1f s over %.1f s held = %.2f cores while held",
+                         previewCPU, heldSeconds, previewCPU / heldSeconds))
+        }
+        print(String(format: "  pacing: fastest %.2f s apart, busy share %.2f", policy.minInterval, policy.maxBusyFraction))
         print(String(format: "  preview real-time factor (seconds per second of audio window): median %.2f, p90 %.2f",
                      percentile(realTimeFactors, 0.5), percentile(realTimeFactors, 0.9)))
         if !control {
@@ -300,6 +323,14 @@ enum LivePreviewBench {
                 return 1
             }
         }
+        if let path = value("--trace"), let trace {
+            do {
+                try trace.write(to: path)
+            } catch {
+                FileHandle.standardError.write(Data("FAIL: could not write the trace\n".utf8))
+                return 1
+            }
+        }
         if let failure = outcome.failure { print("  FAIL: \(failure)") }
         return outcome.exitCode
     }
@@ -307,19 +338,26 @@ enum LivePreviewBench {
     /// Hold the key for the clip's length (previews running or not), release,
     /// and time release → final text.
     private static func hold(_ clip: Clip, previews: Bool, engine: String, client: SidecarClient,
-                             pacer: LivePreviewPacer, mode: Mode) throws -> Run {
+                             pacer: LivePreviewPacer, mode: Mode, trace: PreviewTrace? = nil) throws -> Run {
         let hold = SimulatedHold(samples: clip.samples)
         var session: LivePreviewSession?
         let shown = LastShown()
+        let cpu = CPUTally()
         if previews {
             session = LivePreviewSession(pacer: pacer, hooks: .init(
                 latestSamples: { hold.copyLatest(into: &$0) },
                 transcribe: { samples, seq in
-                    try client.preview(samples: samples, engine: engine, seq: seq, cleanup: mode.cleanup,
-                                       extra: mode.extra)
+                    let result = try client.preview(samples: samples, engine: engine, seq: seq,
+                                                    cleanup: mode.cleanup, extra: mode.extra)
+                    cpu.add(result.timings["cpu"] ?? 0)
+                    return result
                 },
                 cancel: { client.cancelPreviews(through: $0) },
-                show: { _, line in shown.set(line.text) }), tick: mode.tick)
+                show: { _, line in
+                    shown.set(line.text)
+                    trace?.add(["id": clip.id, "at": ProcessInfo.processInfo.systemUptime - hold.start,
+                                "settled": line.settled, "tentative": line.tentative])
+                }), tick: mode.tick)
             session?.start()
         }
         Thread.sleep(forTimeInterval: max(0, hold.start + clip.seconds - ProcessInfo.processInfo.systemUptime))
@@ -329,10 +367,20 @@ enum LivePreviewBench {
         let result = try client.dictate(samples: clip.samples, engine: engine, cleanup: true,
                                         removeFillers: true, thaiFormat: true)
         let latency = ProcessInfo.processInfo.systemUptime - released
+        if session != nil {
+            trace?.add(["id": clip.id, "released": released - hold.start, "latency": latency, "final": result.textToPaste])
+        }
         // Let a cancelled preview's bookkeeping land before reading the stats.
         if let session { waitForQuiet(session) }
         return Run(latency: latency, sttSeconds: result.tSTT, final: result.textToPaste,
-                   stats: session?.currentStats, load: load, lastShown: shown.text)
+                   stats: session?.currentStats, load: load, previewCPU: cpu.total, lastShown: shown.text)
+    }
+
+    private final class CPUTally: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sum = 0.0
+        func add(_ seconds: Double) { lock.lock(); sum += seconds; lock.unlock() }
+        var total: Double { lock.lock(); defer { lock.unlock() }; return sum }
     }
 
     private final class LastShown: @unchecked Sendable {
@@ -340,6 +388,20 @@ enum LivePreviewBench {
         private var value: String?
         func set(_ text: String) { lock.lock(); value = text; lock.unlock() }
         var text: String? { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    /// `--trace`: the lines the pill was given and the finals, in order.
+    private final class PreviewTrace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var rows: [[String: Any]] = []
+        func add(_ row: [String: Any]) { lock.lock(); rows.append(row); lock.unlock() }
+        func write(to path: String) throws {
+            lock.lock(); defer { lock.unlock() }
+            let lines = try rows.map {
+                String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]), as: UTF8.self)
+            }
+            try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
     }
 
     private static func waitForQuiet(_ session: LivePreviewSession) {

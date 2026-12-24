@@ -1,14 +1,14 @@
 mod inference;
+mod x1_cleanup;
+mod x1_guard;
 use base64::Engine;
 use inference::Inference;
 use oliv_pipeline::{
-    audio, commands,
+    audio,
     dictate::Options,
     hallucination,
-    llm::{Llm, LlmError, Prompt, Request},
-    local,
-    stt::{Stt, Transcript},
-    transform,
+    llm::{Generation as CleanupGeneration, Llm, LlmError, MAX_TOKENS, Prompt, Request},
+    local, transform,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -60,21 +60,38 @@ struct ModelLlm<'a> {
 }
 impl Llm for ModelLlm<'_> {
     fn generate(&self, req: &Request) -> Result<String, LlmError> {
+        self.generate_checked(req).map(|g| g.text)
+    }
+
+    fn generate_checked(&self, req: &Request) -> Result<CleanupGeneration, LlmError> {
         let start = Instant::now();
+        let max_tokens = req.max_tokens();
+        let timeout = if max_tokens <= MAX_TOKENS {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(45)
+        };
         let reply = self.inference.request(
-            json!({"cmd":"generate","content":req.content()}),
-            Duration::from_secs(20),
+            json!({"cmd":"generate","content":req.content(),"max_tokens":max_tokens}),
+            timeout,
             self.id,
         );
         self.seconds
             .set(self.seconds.get() + start.elapsed().as_secs_f64());
-        reply
-            .map_err(LlmError)?
-            .get("generation")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| LlmError("Invalid generation reply".into()))
+        cleanup_generation(&reply.map_err(LlmError)?)
     }
+}
+/// The native runtime's `generate` reply for cleanup. Same contract as
+/// `transform_generation`: only `stop_reason: "stop"` vouches for the end.
+fn cleanup_generation(reply: &Value) -> Result<CleanupGeneration, LlmError> {
+    let text = reply
+        .get("generation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LlmError("Invalid generation reply".into()))?;
+    Ok(CleanupGeneration {
+        text: text.to_string(),
+        finished: reply["stop_reason"] == "stop",
+    })
 }
 impl transform::Generate for ModelLlm<'_> {
     fn generate(&self, content: &str, max_tokens: u32) -> Result<transform::Generation, LlmError> {
@@ -146,44 +163,39 @@ fn transform_reply(request: &Value, model: &dyn transform::Generate) -> Result<V
     Ok(reply)
 }
 
-struct ModelStt<'a> {
-    inference: &'a Inference,
-    request: &'a Value,
-    engine: &'a str,
+/// The one speech engine: OLIV Typhoon v3 (Whisper turbo) on the GPU, in the
+/// model helper (`oliv-inference`), which finds its weights through
+/// `OLIV_WHISPER_MODEL_DIRECTORY`.
+const ENGINE: &str = "oliv-typhoon-bi-v2";
+
+/// How long one transcription of `audio_seconds` of audio may take before it
+/// is given up on: 30 s up to 20 s of audio, then growing with the recording,
+/// which may be `audio::MAX_SAMPLES` (600 s) long.
+fn stt_timeout(audio_seconds: Option<f64>) -> Duration {
+    let longest = (audio::MAX_SAMPLES / audio::RATE) as f64;
+    let seconds = audio_seconds.unwrap_or(longest).clamp(0.0, longest);
+    Duration::from_secs_f64(30.0 + (seconds - 20.0).max(0.0))
 }
-impl Stt for ModelStt<'_> {
-    fn transcribe(
-        &self,
-        _wav: &[u8],
-        initial_prompt: Option<&str>,
-        language: Option<&str>,
-    ) -> Result<Transcript, String> {
-        if self.engine == "groq-large-v3" {
-            let samples =
-                pcm(self.request, audio::MAX_SAMPLES)?.ok_or("Groq requires captured PCM audio")?;
-            return Ok(Transcript {
-                text: oliv_transport::groq::transcribe(&samples, language, initial_prompt)?,
-                avg_logprob: None,
-            });
-        }
-        let mut body = json!({"cmd":"stt","engine":self.engine,"initial_prompt":initial_prompt,"language":language});
-        for field in ["pcm_b64", "wav_path"] {
-            if let Some(value) = self.request.get(field) {
-                body[field] = value.clone();
-            }
-        }
-        let reply = self
-            .inference
-            .request(body, Duration::from_secs(30), &self.request["id"])?;
-        Ok(Transcript {
-            text: reply["text"]
-                .as_str()
-                .ok_or("Invalid transcription reply")?
-                .to_string(),
-            avg_logprob: reply["avg_logprob"].as_f64().filter(|n| n.is_finite()),
-        })
-    }
+
+/// The model's language token is Thai for every dictation, English ones too:
+/// it was trained that way and writes the language it hears.
+fn transcribe(
+    request: &Value,
+    duration: Option<f64>,
+    inference: &Inference,
+) -> Result<String, String> {
+    let pcm = request.get("pcm_b64").ok_or("invalidAudio")?;
+    let reply = inference.request(
+        json!({"cmd":"stt","engine":ENGINE,"language":"th","pcm_b64":pcm}),
+        stt_timeout(duration),
+        &request["id"],
+    )?;
+    Ok(reply["text"]
+        .as_str()
+        .ok_or("Invalid transcription reply")?
+        .to_string())
 }
+
 /// Evaluation-only `cleanup_llm: false`: behaves as an unavailable cleanup model,
 /// so the reply is the deterministic dictionary + vocabulary result.
 struct DisabledLlm;
@@ -203,6 +215,16 @@ impl Llm for FixedLlm<'_> {
             .unwrap_or(request.text)
             .to_string())
     }
+
+    fn generate_checked(&self, request: &Request) -> Result<CleanupGeneration, LlmError> {
+        let text = self.generate(request)?;
+        let finished = self
+            .0
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .is_none_or(|r| r == "stop");
+        Ok(CleanupGeneration { text, finished })
+    }
 }
 
 fn local_options(request: &Value) -> Result<Options, String> {
@@ -220,10 +242,6 @@ fn local_options(request: &Value) -> Result<Options, String> {
         .unwrap_or(Prompt::V2);
     Options::from_json(&body, prompt)
 }
-fn api_failure(error: oliv_transport::api::Failure) -> Value {
-    json!({"ok":false,"code":error.code,"status":error.status,
-        "retry_after":error.retry_after.map(|d|d.as_secs_f64())})
-}
 fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
     let command = request["cmd"].as_str().ok_or("invalidCommand")?;
     let id = &request["id"];
@@ -234,7 +252,10 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             .ok_or("invalidMemoryPolicy")?;
         inference.set_cleanup_idle_seconds(seconds);
     }
-    let engine = request["engine"].as_str().unwrap_or("typhoon-turbo-mlx");
+    let engine = request["engine"].as_str().unwrap_or(ENGINE);
+    if matches!(command, "warm" | "dictate") && engine != ENGINE {
+        return Err("unsupportedEngine".into());
+    }
     let llm = ModelLlm {
         inference,
         id,
@@ -242,32 +263,6 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
     };
     match command {
         "ping" => Ok(json!({"ok":true,"pid":std::process::id(),"runtime":"rust-core"})),
-        "api_health" | "api_dictate" | "api_dictionary" => {
-            let config = oliv_transport::config::Config::from_request(request)?;
-            if command == "api_health" {
-                return Ok(match oliv_transport::api::health(&config) {
-                    Ok(()) => json!({"ok":true}),
-                    Err(e) => api_failure(e),
-                });
-            }
-            if command == "api_dictionary" {
-                // `ops` present: POST changes; absent: GET the snapshot.
-                let ops = request.get("ops").filter(|o| !o.is_null());
-                return Ok(match oliv_transport::api::dictionary(&config, ops) {
-                    Ok(mut snapshot) => {
-                        snapshot["ok"] = json!(true);
-                        snapshot
-                    }
-                    Err(e) => api_failure(e),
-                });
-            }
-            let samples = pcm(request, 1_920_000)?.ok_or("invalidAudio")?;
-            let wav = oliv_transport::wav::encode_float(&samples).map_err(str::to_string)?;
-            Ok(match oliv_transport::api::dictate(&config, &wav) {
-                Ok(reply) => serde_json::to_value(reply).map_err(|_| "invalidReply")?,
-                Err(e) => api_failure(e),
-            })
-        }
         "memory_policy" => {
             if request.get("cleanup_idle_seconds").is_none() {
                 return Err("invalidMemoryPolicy".into());
@@ -277,13 +272,11 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
         }
         "warm" => {
             let start = Instant::now();
-            if engine != "groq-large-v3" {
-                inference.request(
-                    json!({"cmd":"stt_load","engine":engine}),
-                    Duration::from_secs(120),
-                    id,
-                )?;
-            }
+            inference.request(
+                json!({"cmd":"stt_load","engine":engine}),
+                Duration::from_secs(120),
+                id,
+            )?;
             let stt = start.elapsed().as_secs_f64();
             let mut cleanup = 0.0;
             let mut warming = false;
@@ -319,11 +312,6 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
         "cleanup_release" => inference.request(
             json!({"cmd":"llm_release_warm","recording_token":request["recording_token"]}),
             Duration::from_secs(120),
-            id,
-        ),
-        "download" => inference.request(
-            json!({"cmd":"download","repos":request["repos"]}),
-            Duration::from_secs(1800),
             id,
         ),
         "clean" => {
@@ -379,26 +367,13 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             }
             let duration = samples.as_ref().map(|s| s.len() as f64 / 16000.0);
             let opts = local_options(request)?;
-            let initial_prompt = stt_initial_prompt(request, engine, &opts.effective_vocabulary());
-            let stt = ModelStt {
-                inference,
-                request,
-                engine,
-            };
             let start = Instant::now();
             // Evaluation replay of an earlier decode of this same audio. The app
             // never sends it; silence and duration gates still use the PCM.
             let replay = request.get("stt_text").and_then(Value::as_str);
-            let (raw, redecoded) = if let Some(text) = replay {
-                (text.to_string(), false)
-            } else if let Some(language) = request["language"].as_str().filter(|s| !s.is_empty()) {
-                (
-                    stt.transcribe(&[], initial_prompt.as_deref(), Some(language))?
-                        .text,
-                    false,
-                )
-            } else {
-                oliv_pipeline::stt::transcribe_maybe_redecode(&stt, &[], initial_prompt.as_deref())?
+            let raw = match replay {
+                Some(text) => text.to_owned(),
+                None => transcribe(request, duration, inference)?,
             };
             let t_stt = start.elapsed().as_secs_f64();
             let start = Instant::now();
@@ -407,13 +382,14 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             } else {
                 &llm
             };
-            let out = local::clean(
-                &raw,
-                duration,
-                &opts,
-                request["format_commands"] == true,
-                cleanup_llm,
-            );
+            let format = request["format_commands"] == true;
+            let x1 = opts.cleanup && request["cleanup_llm"] != false;
+            let out = if x1 {
+                let heard = x1_cleanup::recording(&request["pcm_b64"], duration);
+                x1_cleanup::clean(&raw, duration, heard, &opts, format, &llm)
+            } else {
+                local::clean(&raw, duration, &opts, format, cleanup_llm)
+            };
             if out.outcome.no_speech {
                 return Ok(no_speech(&out.outcome.gate_reason, t_stt));
             }
@@ -421,7 +397,12 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             reply["ok"] = json!(true);
             reply["raw"] = json!(raw);
             reply["engine"] = json!(engine);
-            reply["stt_redecoded"] = json!(redecoded);
+            // Result details must count Smart as well as Standard.
+            if x1 {
+                reply["standard_ran"] = reply["llm_ran"].clone();
+                reply["llm_ran"] = json!(llm.seconds.get() > 0.0);
+            }
+            reply["stt_redecoded"] = json!(false);
             reply["stt_replayed"] = json!(replay.is_some());
             reply["t_stt"] = json!(t_stt);
             reply["t_cleanup"] = json!(start.elapsed().as_secs_f64());
@@ -432,10 +413,6 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
     }
 }
 
-/// On-device engines that may preview while the key is held. Groq and the OLIV
-/// API never do: a preview must not upload audio.
-const PREVIEW_ENGINES: [&str; 3] = ["typhoon-turbo-mlx", "pathumma-mlx", "mlx-large-v3"];
-/// One Whisper window: a preview transcribes only the newest audio.
 const PREVIEW_MAX_SAMPLES: usize = audio::RATE * 30;
 
 /// A preview's light cleanup: the dictate pipeline's deterministic steps
@@ -469,7 +446,7 @@ fn light_clean(
 /// returns the text before cleanup (evaluation).
 fn preview(request: &Value, engine: &str, inference: &Inference) -> Result<Value, String> {
     let handled = Instant::now();
-    if !PREVIEW_ENGINES.contains(&engine) {
+    if engine != ENGINE {
         return Err("previewUnavailable".into());
     }
     let seq = request["preview_seq"]
@@ -487,14 +464,14 @@ fn preview(request: &Value, engine: &str, inference: &Inference) -> Result<Value
     if audio::is_silent(&samples) {
         return Ok(skipped("silent", 0.0));
     }
-    let mut stt =
-        json!({"cmd":"stt","engine":engine,"pcm_b64":request["pcm_b64"],"preview_seq":seq});
+    let start = Instant::now();
+    let mut stt = json!({"cmd":"stt","engine":engine,"language":"th",
+        "pcm_b64":request["pcm_b64"],"preview_seq":seq});
     for field in ["preview_floor", "preview_tail"] {
         if let Some(value) = request.get(field).filter(|v| v.is_number()) {
             stt[field] = value.clone();
         }
     }
-    let start = Instant::now();
     let reply = inference.request(stt, Duration::from_secs(30), &request["id"])?;
     let t_stt = start.elapsed().as_secs_f64();
     // Timings only: how long each stage took, never any text.
@@ -526,18 +503,6 @@ fn preview(request: &Value, engine: &str, inference: &Inference) -> Result<Value
         value["raw"] = json!(raw.trim());
     }
     Ok(finish(value))
-}
-
-/// Whisper initial prompt using the same engine policy as the app.
-fn stt_initial_prompt(request: &Value, engine: &str, vocabulary: &[String]) -> Option<String> {
-    if !oliv_pipeline::stt::uses_initial_prompt(engine) {
-        return None;
-    }
-    commands::initial_prompt(
-        request["initial_prompt"].as_str(),
-        vocabulary,
-        request["format_commands"] == true,
-    )
 }
 
 enum Incoming {
@@ -615,6 +580,10 @@ fn main() {
             handle(&request, &inference)
         })) {
             Ok(Ok(value)) => value,
+            Ok(Err(code)) if code == inference::CANNOT_START => {
+                json!({"ok":false,"code":code,"error":"The model helper cannot start",
+                    "reason":inference.start_failure()})
+            }
             Ok(Err(code)) => {
                 json!({"ok":false,"code":code,"error":"The Rust worker could not finish this request"})
             }
@@ -834,7 +803,7 @@ mod tests {
         let inference = Inference::default();
         let speech: Vec<f32> = (0..32_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
         let request = |seq: Value, samples: &[f32]| {
-            json!({"cmd":"preview","engine":"typhoon-turbo-mlx","preview_seq":seq,
+            json!({"cmd":"preview","engine":ENGINE,"preview_seq":seq,
                 "pcm_b64":pcm_b64(samples)})
         };
         assert_eq!(
@@ -852,26 +821,104 @@ mod tests {
         let cancelled = handle(&request(json!(2), &speech), &inference).unwrap();
         assert_eq!(cancelled["skipped"], "cancelled");
         assert_eq!(cancelled["text"], "");
-        // Not cancelled, so it reaches the (unconfigured) helper and fails.
-        assert!(handle(&request(json!(4), &speech), &inference).is_err());
+        // A later preview goes to the helper, and there is none here.
+        assert_eq!(
+            handle(&request(json!(4), &speech), &inference).unwrap_err(),
+            "Inference runtime not configured"
+        );
     }
 
     #[test]
-    fn initial_prompt_follows_the_shipped_engine_policy() {
-        let vocab = vec!["Kafka".to_string(), "คลองเตย".to_string()];
-        let plain = json!({"cmd": "dictate"});
+    fn a_long_recording_gets_longer_to_transcribe() {
+        for seconds in [0.0, 4.0, 20.0, f64::NAN] {
+            assert_eq!(stt_timeout(Some(seconds)), Duration::from_secs(30));
+        }
+        assert_eq!(stt_timeout(Some(51.5)), Duration::from_secs_f64(61.5));
+        for seconds in [Some(600.0), Some(9_999.0), None] {
+            assert_eq!(stt_timeout(seconds), Duration::from_secs(610));
+        }
+    }
+
+    #[test]
+    fn speech_is_transcribed_in_the_helper() {
+        // No helper is configured here, so reaching it is what fails.
+        let inference = Inference::default();
+        let speech: Vec<f32> = (0..32_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+        for cmd in ["warm", "dictate", "preview"] {
+            let mut request = json!({"cmd":cmd,"preview_seq":1,"pcm_b64":pcm_b64(&speech)});
+            // Named or not: it is the only engine, and the default.
+            for engine in [Value::Null, json!(ENGINE)] {
+                request["engine"] = engine;
+                assert_eq!(
+                    handle(&request, &inference).unwrap_err(),
+                    "Inference runtime not configured",
+                    "{cmd}"
+                );
+            }
+        }
+        // Silence never reaches it.
+        let silent = json!({"cmd":"dictate","pcm_b64":pcm_b64(&[0.0; 16_000])});
+        let reply = handle(&silent, &inference).unwrap();
         assert_eq!(
-            stt_initial_prompt(&plain, "typhoon-turbo-mlx", &vocab),
-            None
+            (&reply["gate_reason"], &reply["engine"]),
+            (&json!("silent"), &json!(ENGINE))
         );
+    }
+
+    #[test]
+    fn other_engines_are_refused_before_inference() {
+        let inference = Inference::default();
+        for engine in [
+            "lomasub-w10s2-int8",
+            "openspeech-int8",
+            "groq-large-v3",
+            "typhoon-turbo-mlx",
+            "unknown",
+        ] {
+            for cmd in ["warm", "dictate", "preview"] {
+                let req = json!({"cmd":cmd,"engine":engine});
+                assert_eq!(
+                    handle(&req, &inference).unwrap_err(),
+                    if cmd == "preview" {
+                        "previewUnavailable"
+                    } else {
+                        "unsupportedEngine"
+                    }
+                );
+            }
+        }
+        // Models are the app's to fetch (its manifest), never the worker's.
+        let req = json!({"cmd":"download","repos":["mlx-community/gemma-4-e2b-it-4bit"]});
+        assert_eq!(handle(&req, &inference).unwrap_err(), "invalidCommand");
+    }
+
+    #[test]
+    fn cleanup_generation_requires_stop_reason_stop() {
+        let answer = "เช็คล็อกใน Grafana ครับ";
+        let read = |reply: Value| cleanup_generation(&reply).unwrap().finished;
+        assert!(read(json!({"generation": answer, "stop_reason": "stop"})));
+        assert!(!read(
+            json!({"generation": answer, "stop_reason": "length"})
+        ));
+        assert!(!read(
+            json!({"generation": answer, "stop_reason": "cancelled"})
+        ));
+        assert!(!read(json!({"generation": answer})));
+        assert!(cleanup_generation(&json!({"stop_reason": "stop"})).is_err());
+
+        // End-to-end through `cmd: "text"` with FixedLlm honoring `stop_reason`.
+        let inference = Inference::default();
+        let req = json!({
+            "cmd": "text",
+            "text": "วันนี้เราเช็คล็อกในกราฟาแล้วพบว่าทุกอย่างปกติดีเลยครับ",
+            "generation": "วันนี้เราเช็คล็อกใน Grafana แล้วพบว่าทุกอย่างปกติดี",
+            "stop_reason": "length",
+        });
+        let reply = handle(&req, &inference).unwrap();
+        assert_eq!(reply["guardrail_flag"], "unfinished->dict");
         assert_eq!(
-            stt_initial_prompt(&plain, "pathumma-mlx", &vocab).as_deref(),
-            Some("Kafka, คลองเตย")
+            reply["final"],
+            "วันนี้เราเช็คล็อกใน Grafana แล้วพบว่าทุกอย่างปกติดีเลยครับ"
         );
-        assert_eq!(
-            stt_initial_prompt(&plain, "mlx-large-v3", &vocab).as_deref(),
-            Some("Kafka, คลองเตย")
-        );
-        assert_eq!(stt_initial_prompt(&plain, "pathumma-mlx", &[]), None);
     }
 }

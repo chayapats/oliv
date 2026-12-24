@@ -152,10 +152,8 @@ final class LivePreviewEligibilityTests: XCTestCase {
     }
 
     func testOnlyOnDeviceEnginesPreview() {
-        for engine in OLIVSettings.Engine.local {
-            XCTAssertTrue(LivePreview.isEligible(engine: engine.id), engine.id)
-        }
-        for engine in [SidecarClient.cloudEngine, OLIVAPIClient.engineID, "", "future-cloud"] {
+        XCTAssertTrue(LivePreview.isEligible(engine: OLIVSettings.Engine.turbo.id))
+        for engine in ["groq-large-v3", OLIVAPIClient.engineID, "", "future-cloud"] {
             XCTAssertFalse(LivePreview.isEligible(engine: engine), engine)
         }
     }
@@ -435,7 +433,7 @@ private final class Recorder<T>: @unchecked Sendable {
 
 @MainActor
 final class LivePreviewControllerTests: XCTestCase {
-    private func makeController(engine: String = SidecarClient.defaultEngine,
+    private func makeController(engine: String = OLIVSettings.Engine.turbo.id,
                                 pasted: @escaping (String?) -> Void) -> (DictationController, AppState, NSPasteboard) {
         let worker = CaptureWorker(start: { _, _ in }, stop: {
             CapturedAudio(samples: [Float](repeating: 0.1, count: 32_000), stats: nil)
@@ -513,9 +511,9 @@ final class LivePreviewControllerTests: XCTestCase {
     }
 
     func testCloudEnginesAndTheOffSwitchNeverPreview() async {
-        for (engine, enabled, hud) in [(OLIVAPIClient.engineID, true, true), (SidecarClient.cloudEngine, true, true),
-                                       (SidecarClient.defaultEngine, false, true),
-                                       (SidecarClient.defaultEngine, true, false)] {
+        for (engine, enabled, hud) in [(OLIVAPIClient.engineID, true, true), ("groq-large-v3", true, true),
+                                       (OLIVSettings.Engine.turbo.id, false, true),
+                                       (OLIVSettings.Engine.turbo.id, true, false)] {
             let (controller, _, pasteboard) = makeController(engine: engine) { _ in }
             controller.livePreview = enabled
             controller.showHUD = hud
@@ -561,14 +559,16 @@ final class LivePreviewSidecarTests: XCTestCase {
         let helper = dir.appendingPathComponent("helper.sh")
         try Self.slowHelper.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-        let client = SidecarClient(command: [sidecar], environment: ["OLIV_INFERENCE_EXECUTABLE": helper.path])
+        // The fake helper stands in for the MLX inference helper: an MLX engine.
+        let client = SidecarClient(command: [sidecar], environment: ["OLIV_INFERENCE_EXECUTABLE": helper.path],
+                                   engine: OLIVSettings.Engine.turbo.id)
         defer { client.close() }
         let speech = (0..<16_000).map { $0 % 2 == 0 ? Float(0.1) : -0.1 }
 
         let previewed = expectation(description: "preview returned")
         var preview: LivePreviewResult?
         DispatchQueue.global().async {
-            preview = try? client.preview(samples: speech, engine: SidecarClient.defaultEngine, seq: 41)
+            preview = try? client.preview(samples: speech, engine: OLIVSettings.Engine.turbo.id, seq: 41)
             previewed.fulfill()
         }
         let marker = dir.appendingPathComponent("decoding")
@@ -594,7 +594,7 @@ final class LivePreviewSidecarTests: XCTestCase {
         defer { client.close() }
         // Refused by policy before any model (or upload) is involved.
         XCTAssertThrowsError(try client.preview(samples: [Float](repeating: 0.1, count: 16_000),
-                                                engine: SidecarClient.cloudEngine, seq: 1))
+                                                engine: "groq-large-v3", seq: 1))
         XCTAssertTrue(client._isAliveForTests, "a refused preview must not cost the sidecar")
     }
 }
@@ -663,7 +663,7 @@ final class LivePreviewBenchTests: XCTestCase {
             try file.write(from: buffer)
             launch = SidecarClient.Launch(command: [try NativeTestSupport.sidecar()],
                                           environment: ["OLIV_INFERENCE_EXECUTABLE": helper.path],
-                                          root: dir.path, bundled: false)
+                                          bundled: false)
         }
 
         func summary() throws -> [String: Any] {

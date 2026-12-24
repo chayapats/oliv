@@ -67,7 +67,17 @@ pub fn split(text: &str) -> (Vec<String>, Vec<String>) {
                 }
                 let start = tokens[indices[a]].0;
                 let end = tokens[indices[a + w - 1]].1;
-                let fold = thai_fold(&chars[start..end].iter().collect::<String>());
+                let phrase = chars[start..end].iter().collect::<String>();
+                // A correctly heard noun followed by a different adjective
+                // (บรรทัดแรก, บรรทัดเดิม) can be within the fuzzy threshold of
+                // a line break. Require the sound of ใหม่ after that noun.
+                // Still accept the recognizer's บันทัดใหม่ and บรรทัดไหม.
+                if let Some((_, tail)) = phrase.rsplit_once("บรรทัด")
+                    && thai_fold(tail) != thai_fold("ใหม่")
+                {
+                    continue;
+                }
+                let fold = thai_fold(&phrase);
                 if fold.len() < 4 {
                     continue;
                 }
@@ -94,7 +104,7 @@ pub fn split(text: &str) -> (Vec<String>, Vec<String>) {
         }
     }
     spans.sort();
-    let (mut segments, mut separators) = (Vec::new(), Vec::new());
+    let (mut segments, mut separators): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let mut last = 0;
     for (start, end, repl) in spans {
         if start < last {
@@ -105,7 +115,42 @@ pub fn split(text: &str) -> (Vec<String>, Vec<String>) {
         last = end;
     }
     segments.push(chars[last..].iter().collect());
+    let commands = separators.len();
+    for (i, segment) in segments.iter_mut().enumerate() {
+        if i > 0 {
+            *segment = without_pause_marks(segment, true);
+        }
+        if i < commands {
+            *segment = without_pause_marks(segment, false);
+        }
+    }
     (segments, separators)
+}
+
+/// A segment without the marks a recogniser that punctuates writes at the
+/// pause around a spoken command (`Title New Line. Body`, `milk, new line,
+/// eggs`): a line does not start with one, and a comma or colon before the
+/// break is the pause. A stop or question mark before it is kept.
+fn without_pause_marks(segment: &str, after_command: bool) -> String {
+    let marks: &[char] = if after_command {
+        &[',', '.', ';', ':', '!', '?']
+    } else {
+        &[',', ';', ':']
+    };
+    let edge = if after_command {
+        segment.trim_start().chars().next()
+    } else {
+        segment.trim_end().chars().last()
+    };
+    if !edge.is_some_and(|c| marks.contains(&c)) {
+        return segment.to_string();
+    }
+    let mark_or_space = |c: char| marks.contains(&c) || c.is_whitespace();
+    if after_command {
+        segment.trim_start_matches(mark_or_space).to_string()
+    } else {
+        segment.trim_end_matches(mark_or_space).to_string()
+    }
 }
 
 pub fn join(segments: &[String], separators: &[String]) -> String {
@@ -171,4 +216,20 @@ pub fn initial_prompt(
         });
     }
     Some(format!("{user}{commands}").chars().take(960).collect())
+}
+
+#[cfg(test)]
+mod spoken_line_tests {
+    use super::*;
+    #[test]
+    fn a_line_description_is_not_a_command() {
+        for word in ["แรก", "นี้", "เดิม", "สุดท้าย"] {
+            let s = format!("อ่านบรรทัด{word}ให้ฟัง");
+            assert_eq!(apply(&s), (s, 0));
+        }
+        assert_eq!(
+            apply("ทดสอบบรรทัดแรกขึ้นบรรทัดใหม่ทดสอบอีกครั้ง"),
+            ("ทดสอบบรรทัดแรก\nทดสอบอีกครั้ง".into(), 1)
+        );
+    }
 }

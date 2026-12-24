@@ -8,14 +8,14 @@ import XCTest
 @testable import OLIV
 
 /// Thread-safe recorder for the fake key posters (they run on the worker).
-private final class Log<T>: @unchecked Sendable {
+final class Log<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [T] = []
     func append(_ item: T) { lock.lock(); items.append(item); lock.unlock() }
     var all: [T] { lock.lock(); defer { lock.unlock() }; return items }
 }
 
-private final class FakeAccessibility: AccessibilityProviding, @unchecked Sendable {
+final class FakeAccessibility: AccessibilityProviding, @unchecked Sendable {
     var selected: String?
     var context: (range: NSRange, value: String)?
     var secure = false
@@ -284,7 +284,7 @@ final class VoiceEditingTests: XCTestCase {
             // Cut off at the token limit (rust/crates/oliv-text/src/transform.rs).
             (FakeTransformer { _, _, text in TransformResult(applied: false, text: text, flag: "unfinished") }, unsure),
             (FakeTransformer { _, _, _ in throw ModelDown() },
-             "Couldn’t reach the on-device model — your text is unchanged"),
+             "OLIV X1 didn’t answer — your text is unchanged"),
         ] {
             let result = VoiceEditRunner.finishCommand(instruction: "ทำให้สุภาพขึ้น", target: target,
                                                        job: job(transformer: transformer), injector: injector())
@@ -473,7 +473,7 @@ final class VoiceEditingTests: XCTestCase {
         var prepared = VoiceEditRunner.prepareCommand(job(transformer: transformer, reader: reader(copying: nil)))
         XCTAssertEqual(prepared.refusal?.notice?.text, "Select some text first, then hold the Command mode shortcut")
         prepared = VoiceEditRunner.prepareCommand(job(transformer: transformer, modelReady: false))
-        XCTAssertTrue(prepared.refusal?.notice?.text.contains("cleanup model") == true)
+        XCTAssertEqual(prepared.refusal?.notice, VoiceEditRunner.needsModel)
         ax.selected = String(repeating: "ก", count: VoiceEditRunner.maxSelection + 1)
         prepared = VoiceEditRunner.prepareCommand(job(transformer: transformer))
         XCTAssertTrue(prepared.refusal?.notice?.text.contains("too long") == true)
@@ -508,7 +508,7 @@ final class VoiceEditingTests: XCTestCase {
                 TransformResult(applied: false, text: text, flag: "unfinished") }),
             injector: injector())
         XCTAssertEqual(result.pastedText, thai)
-        XCTAssertEqual(result.notice?.text, "Couldn’t translate that — pasted what you said")
+        XCTAssertEqual(result.notice?.text, "OLIV wasn’t sure of the English, so it typed what you said")
         XCTAssertEqual(result.edit?.flag, "unfinished")
         result = VoiceEditRunner.finishTranslation(
             transcript: "Let's sync after lunch",
@@ -599,8 +599,9 @@ final class VoiceEditingTests: XCTestCase {
         XCTAssertEqual(changes, 3)
         let reloaded = VoiceEditSettings(defaults: defaults)
         XCTAssertEqual(reloaded.configuration, VoiceEditConfiguration(
-            commandChord: HotkeyChord(key: .rightCommand), translateWithSecondary: true,
-            translationApps: ["com.apple.mail"]))
+            commandChord: nil, translateWithSecondary: true, translationApps: ["com.apple.mail"]),
+                       "changing text by voice is left out, even when a test build had it on")
+        XCTAssertTrue(reloaded.commandEnabled)
     }
 
     // MARK: Through the sidecar protocol

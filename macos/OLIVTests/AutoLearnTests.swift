@@ -131,7 +131,7 @@ final class AutoLearnTests: XCTestCase {
         let c = AutoLearnCandidate(word: "Grafana", correction: "grafannah",
                                    reason: AutoLearnCandidate.reasonUndoRedictate)
         XCTAssertEqual(DictationController.suggestionNotice(c),
-                       "Dictionary suggestion: “grafannah” → “Grafana” · review it in the OLIV menu")
+                       "Remember “grafannah” → “Grafana”? Answer in My words in OLIV")
     }
 
     func testToggleOffBlocksBackgroundProposals() {

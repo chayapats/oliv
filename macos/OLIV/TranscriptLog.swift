@@ -1,4 +1,4 @@
-// Recent-transcripts history for the menu's "Recent…" submenu (0.1.5).
+// Recent texts, shown on Home (0.1.5).
 //
 // Privacy by construction: a pure IN-MEMORY value type — nothing here touches
 // disk, so quitting the app clears the history and nothing can leak into
@@ -17,7 +17,7 @@ struct TranscriptLog {
     struct Details: Equatable {
         /// Speech-to-text output before cleanup and formatting.
         var raw: String
-        /// The engine that actually answered (Groq's local fallback included).
+        /// The engine that actually answered.
         var engineID: String?
         /// Cleanup as resolved for this utterance: false for cleanup-off and
         /// verbatim apps.
@@ -59,19 +59,23 @@ struct TranscriptLog {
 
     struct Entry: Identifiable, Equatable {
         let id: UUID
+        /// As it is now: with what the user put right in it.
         let text: String
+        /// What OLIV typed, for the report.
+        let typed: String
         let date: Date
         /// nil on the test-seam transcriber path, which has no pipeline result.
         let details: Details?
 
-        init(id: UUID = UUID(), text: String, date: Date = Date(), details: Details? = nil) {
+        init(id: UUID = UUID(), text: String, typed: String? = nil, date: Date = Date(), details: Details? = nil) {
             self.id = id
             self.text = text
+            self.typed = typed ?? text
             self.date = date
             self.details = details
         }
 
-        /// Single-line menu label: newlines collapsed (format commands can put
+        /// One line for a menu: newlines collapsed (format commands can put
         /// real breaks in a transcript), then hard-capped at 40 characters with
         /// an ellipsis. The full text still copies via the entry itself.
         var preview: String {
@@ -91,11 +95,19 @@ struct TranscriptLog {
     /// Prepend one dictated transcript. Empty/whitespace-only text is skipped
     /// (a no-speech utterance is not history), but stored text keeps its
     /// original form — copy must return exactly what pasted.
-    mutating func add(_ text: String, details: Details? = nil) {
+    mutating func add(_ text: String, details: Details? = nil, date: Date = Date()) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        entries.insert(Entry(text: text, details: details), at: 0)
+        entries.insert(Entry(text: text, date: date, details: details), at: 0)
         if entries.count > Self.cap {
             entries.removeLast(entries.count - Self.cap)
         }
+    }
+
+    /// The user put a text right. The rest stays: the report must still tell
+    /// what OLIV heard and typed.
+    mutating func replaceText(of id: UUID, with text: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        let old = entries[index]
+        entries[index] = Entry(id: old.id, text: text, typed: old.typed, date: old.date, details: old.details)
     }
 }

@@ -5,7 +5,8 @@
 //! reports and summaries hold aggregates only.
 mod stats;
 
-use crate::contextasr::{CLEANUP_REPO, command_line, engine_repo, model_revision, sha256_hex};
+use crate::contextasr::{CLEANUP_MODEL, command_line, sha256_hex};
+use crate::models::{self, fingerprint};
 use crate::worker::Worker;
 use crate::{Pipeline, Result, benchmark_path, metrics, read_json, similarity, write_json};
 use clap::{Args, Subcommand};
@@ -99,7 +100,7 @@ pub struct ScoreArgs {
     /// Root of the developer's recordings named by the kit's `path`.
     #[arg(long, default_value = "data")]
     pub audio_root: PathBuf,
-    #[arg(long, default_value = "typhoon-turbo-mlx")]
+    #[arg(long, default_value = crate::models::ENGINE)]
     pub engine: String,
     #[arg(long, default_value = "build/native-runtime")]
     pub runtime_dir: PathBuf,
@@ -142,7 +143,7 @@ pub struct FleursArgs {
     pub sentences: usize,
     #[arg(long, default_value = "2026")]
     pub seed: String,
-    #[arg(long, default_value = "typhoon-turbo-mlx")]
+    #[arg(long, default_value = crate::models::ENGINE)]
     pub engine: String,
     #[arg(long, default_value = "build/native-runtime")]
     pub runtime_dir: PathBuf,
@@ -629,8 +630,8 @@ fn environment(engine: &str, runtime_dir: &Path) -> Value {
         "date": command_line("date", &["+%F"]),
         "git_commit": command_line("git", &["rev-parse", "HEAD"]),
         "git_dirty": command_line("git", &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()),
-        "engine": engine, "engine_repo": engine_repo(engine), "engine_revision": model_revision(engine_repo(engine)),
-        "cleanup_repo": CLEANUP_REPO, "cleanup_revision": model_revision(CLEANUP_REPO),
+        "engine": engine, "engine_repo": engine, "engine_revision": fingerprint(models::SPEECH),
+        "cleanup_repo": CLEANUP_MODEL, "cleanup_revision": fingerprint(models::CLEANUP),
         "sidecar_sha256": hash(runtime_dir.join("oliv-sidecar")),
         "inference_sha256": hash(runtime_dir.join("oliv-inference")),
         "macos": command_line("sw_vers", &["-productVersion"]),
@@ -853,6 +854,8 @@ fn score(args: ScoreArgs) -> Result<()> {
         no_llm: false,
         screen: Vec::new(),
         screen_keywords: false,
+        smart: false,
+        app_defaults: false,
     };
     let clips = run_clips(
         &pipeline,
@@ -1146,6 +1149,8 @@ fn fleurs(args: FleursArgs) -> Result<()> {
         no_llm: false,
         screen: Vec::new(),
         screen_keywords: false,
+        smart: false,
+        app_defaults: false,
     };
     let clips = run_clips(
         &pipeline,

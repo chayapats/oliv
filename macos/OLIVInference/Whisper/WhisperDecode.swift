@@ -9,12 +9,29 @@ extension WhisperModel {
         let text: String
         let avgLogprob: Double
         let language: String
+        /// Every decode pass of every 30 s window, in order. Numbers only.
+        var windows: [[DecodeAttempt]] = []
+    }
+    /// One decode pass over one window: what it cost and how it was judged.
+    /// Never any text.
+    struct DecodeAttempt {
+        let temperature: Float
+        let tokens: Int
+        let avgLogprob: Double
+        let compressionRatio: Double
+        /// The pass ran out of decoder positions (see `WhisperDecodeBudget.ranOut`).
+        let reachedLimit: Bool
+        /// Seconds of audio the pass was given.
+        let audioSeconds: Double
+        /// The answer was not used: its window held no speech.
+        var discarded = false
     }
     private struct Decoded {
         let tokens: [Int]
         let avgLogprob: Double
         let noSpeechProbability: Float
         let temperature: Float
+        let reachedLimit: Bool
     }
 
     /// Thrown when `shouldStop` asks a live preview to give up mid-decode.
@@ -46,9 +63,13 @@ extension WhisperModel {
             stoppedLimit = stoppedLimit || limited
         }
 
-        init(floorSeconds: Double, tailSeconds: Double) {
+        /// A run of this many text tokens said twice ends the decode.
+        let repeatSpan: Int
+
+        init(floorSeconds: Double, tailSeconds: Double, repeatSpan: Int = PreviewDecodeGuard.repeatSpan) {
             self.floorSeconds = floorSeconds
             self.tailSeconds = tailSeconds
+            self.repeatSpan = repeatSpan
         }
 
         /// Encoder input frames for `content` frames of audio.
@@ -65,6 +86,9 @@ extension WhisperModel {
         func encoded(frames: Int) { encodedFrames = frames }
     }
 
+    /// Set where a short window's slightly worse text is not made up for later.
+    static let fullWindow = ProcessInfo.processInfo.environment["OLIV_WHISPER_FULL_WINDOW"] == "1"
+
     /// Compute one spectrogram for the entire capture, then seek by Whisper's
     /// timestamp boundaries. Each recording owns its tokens and KV cache.
     /// Live previews pass `shouldStop`: it is polled between groups of encoder
@@ -74,7 +98,9 @@ extension WhisperModel {
     /// `preview` (live previews only) runs the encoder on the audio there is
     /// instead of a 30 s window padded with silence (see PreviewEncode), and
     /// records where the time went. Without it the window is 30 s, as Whisper
-    /// was trained, and nothing is measured.
+    /// was trained, and nothing is measured. A model trained on shorter windows
+    /// (`shortestWindow`) first reads the audio there is; where that answer
+    /// fails the check or repeats itself, it reads the full window after all.
     func transcribe(_ samples: [Float], language requested: String?, initialPrompt: String?, fallback: Bool,
                     shouldStop: (() -> Bool)? = nil, preview: PreviewEncode? = nil) throws -> Transcript {
         let stop = { if let shouldStop, shouldStop() { throw Stopped() } }
@@ -100,23 +126,23 @@ extension WhisperModel {
         let initialCount = allTokens.count
         var promptReset = 0, seek = 0
         var scores = [Double]()
+        var windows = [[DecodeAttempt]]()
+        // Frames a window takes, and the passes over this stretch of audio that
+        // were thrown away for a shorter window (`WhisperDecodeBudget.shorterSpan`).
+        var span = 3000
+        var thrownAway = [DecodeAttempt]()
+        var whole = false   // this stretch gets the full window
         while seek < contentFrames {
             try stop()
-            let segmentSize = min(3000, contentFrames - seek)
+            let segmentSize = preview == nil ? windowFrames(mel, from: seek, to: contentFrames, span: span) : min(3000, contentFrames - seek)
             var features = mel[seek..<(seek + segmentSize)]
-            let window = preview.map { $0.frames(content: segmentSize) } ?? 3000
+            let short = preview != nil || whole || Self.fullWindow ? nil : config.shortestWindow.map { PreviewEncode(floorSeconds: $0, tailSeconds: 1, repeatSpan: PreviewDecodeGuard.finalRepeatSpan) }
+                .flatMap { segmentSize <= PreviewDecodeGuard.longestShortRead ? $0 : nil }
+            let window = (preview ?? short)?.frames(content: segmentSize) ?? 3000
             if segmentSize < window { features = MLX.padded(features, widths: [.init((0, window - segmentSize)), .init((0, 0))]) }
             let input = features.asType(.float16).expandedDimensions(axis: 0)
             if preview != nil { _ = lap() }
-            let encoder: MLXArray
-            if let coreMLEncoder {
-                // The exported encoder is fixed at 30 seconds. This experiment
-                // does not provide the production short-window live preview.
-                guard preview == nil else { throw RuntimeError.invalidRequest }
-                encoder = try coreMLEncoder.encode(input)
-            } else if let mlxEncoder = model.encoder {
-                encoder = try shouldStop.map { try mlxEncoder(input, group: 4, shouldStop: $0) } ?? mlxEncoder(input)
-            } else { throw RuntimeError.invalidModel }
+            let encoder = try shouldStop.map { try model.encoder(input, group: 4, shouldStop: $0) } ?? model.encoder(input)
             eval(encoder)
             if let preview { preview.add(encode: lap()); preview.encoded(frames: window) }
             try stop()
@@ -132,27 +158,68 @@ extension WhisperModel {
             var prefix = tokenizer.buildPromptTokens(language: language, timestamps: true)
             let prompt = allTokens.dropFirst(promptReset)
             if !prompt.isEmpty, let previous = tokenizer.prevSotId {
-                prefix = [previous] + prompt.suffix(config.maxTargetPositions / 2 - 1) + prefix
+                let kept = WhisperDecodeBudget.promptTokens(
+                    from: prompt,
+                    maxTargetPositions: config.maxTargetPositions,
+                    basePrefixCount: prefix.count,
+                    isInitialChunk: seek == 0)
+                if !kept.isEmpty {
+                    prefix = [previous] + kept + prefix
+                }
             }
             var candidate: Decoded?
+            var attempts = thrownAway
+            thrownAway = []
+            // Whether an answer passed the check that ends the retries, and
+            // whether the first one said one thing over and over until the
+            // decoder was full.
+            var sound = false, runaway = false
             for temperature: Float in fallback ? [0, 0.2, 0.4, 0.6, 0.8, 1] : [0] {
                 let result = try decode(encoder: encoder, prefix: prefix, temperature: temperature, stop: stop,
-                                        preview: preview.map { ($0, $0.tokenLimit(audioFrames: segmentSize)) })
+                                        preview: (preview ?? short).map { ($0, $0.tokenLimit(audioFrames: segmentSize)) })
                 candidate = result
-                let text = tokenizer.decode(tokens: result.tokens)
-                let compressed = try (Data(text.utf8) as NSData).compressed(using: .zlib)
-                let ratio = Double(text.utf8.count) / Double(max(1, compressed.length))
-                if (result.avgLogprob >= -1 && ratio <= 2.4) || result.noSpeechProbability > 0.6 { break }
+                let ratio = try WhisperRepetition.compressionRatio(tokenizer.decode(tokens: result.tokens))
+                attempts.append(DecodeAttempt(temperature: temperature, tokens: result.tokens.count,
+                                              avgLogprob: result.avgLogprob, compressionRatio: ratio,
+                                              reachedLimit: result.reachedLimit,
+                                              audioSeconds: Double(segmentSize) / 100))
+                sound = result.avgLogprob >= -1 && ratio <= WhisperRepetition.threshold
+                if temperature == 0 { runaway = result.reachedLimit && !sound }
+                if sound || result.noSpeechProbability > 0.6 || short != nil { break }
             }
+            if let short, !sound || short.stoppedRepeat || short.stoppedLimit {
+                whole = true
+                thrownAway = attempts
+                Memory.clearCache()
+                continue
+            }
+            whole = false
             guard let result = candidate else { break }
-            if result.noSpeechProbability > 0.6 && result.avgLogprob <= -1 {
+            // No speech in this window. The second test stands in for the
+            // first on a model whose no-speech probability is always zero:
+            // over silence after the last words it repeats a phrase from the
+            // text before, and the retries then answer with noise.
+            let silent = (result.noSpeechProbability > 0.6 && result.avgLogprob <= -1)
+                || (runaway && !sound && preview == nil)
+            let tokens = result.tokens
+            let singleEnding = tokens.count >= 2 && tokens[tokens.count - 2] < tokenizer.timestampBeginId && tokens.last! >= tokenizer.timestampBeginId
+            let boundaries = (1..<max(1, tokens.count)).filter { tokens[$0 - 1] >= tokenizer.timestampBeginId && tokens[$0] >= tokenizer.timestampBeginId }
+            // More speech in this window than the decoder has positions for, and
+            // no timestamp to pick it up from: the text stops short of the
+            // window's end. Decode less audio instead of skipping what is left.
+            if sound, result.reachedLimit, boundaries.isEmpty, preview == nil, segmentSize > WhisperDecodeBudget.shortestSpan {
+                span = WhisperDecodeBudget.shorterSpan(segmentSize)
+                thrownAway = attempts
+                Memory.clearCache()
+                continue
+            }
+            if silent { attempts[attempts.count - 1].discarded = true }
+            windows.append(attempts)
+            if silent {
                 seek += segmentSize
                 if let preview { preview.add(decode: lap()) }
                 continue
             }
-            let tokens = result.tokens
-            let singleEnding = tokens.count >= 2 && tokens[tokens.count - 2] < tokenizer.timestampBeginId && tokens.last! >= tokenizer.timestampBeginId
-            let boundaries = (1..<max(1, tokens.count)).filter { tokens[$0 - 1] >= tokenizer.timestampBeginId && tokens[$0] >= tokenizer.timestampBeginId }
             var accepted = [Int]()
             if !boundaries.isEmpty {
                 var last = 0
@@ -179,7 +246,21 @@ extension WhisperModel {
             Memory.clearCache()
             if let preview { preview.add(decode: lap()) }
         }
-        return Transcript(text: tokenizer.decode(tokens: Array(allTokens.dropFirst(initialCount))), avgLogprob: scores.isEmpty ? -10 : scores.reduce(0, +) / Double(scores.count), language: language ?? "en")
+        return Transcript(text: tokenizer.decode(tokens: Array(allTokens.dropFirst(initialCount))), avgLogprob: scores.isEmpty ? -10 : scores.reduce(0, +) / Double(scores.count), language: language ?? "en", windows: windows)
+    }
+
+    /// Frames of audio the window at `seek` takes: what is left when it fits,
+    /// else `span` (30 s unless a window ran out of positions), or less so
+    /// that the last window is not too short to transcribe
+    /// (`WhisperDecodeBudget.shortestTail`). A window shorter than 30 s ends
+    /// in a pause.
+    private func windowFrames(_ mel: MLXArray, from seek: Int, to end: Int, span: Int) -> Int {
+        let left = end - seek
+        let most = WhisperDecodeBudget.mostFrames(left: left, span: span)
+        guard left > span, most < 3000 else { return most }
+        let lastQuarter = most * 3 / 4
+        let levels = mel[(seek + lastQuarter)..<(seek + most)].mean(axis: 1).asType(.float32).asArray(Float.self)
+        return lastQuarter + WhisperDecodeBudget.quietest(levels)
     }
 
     /// `preview` (live previews only) bounds the decode: at most `limit`
@@ -201,9 +282,12 @@ extension WhisperModel {
         mask[tokenizer.endOfTextId] = -.infinity
         let firstMask = MLXArray(mask)
         var tokens = [Int](), total: Float = 0
-        let limit = min(config.maxTargetPositions / 2, config.maxTargetPositions - prefix.count, preview?.limit ?? .max)
+        let limit = WhisperDecodeBudget.tokenLimit(
+            maxTargetPositions: config.maxTargetPositions,
+            prefixCount: prefix.count,
+            previewLimit: preview?.limit)
         var repeated = false, ended = false
-        for step in 0..<max(1, limit) {
+        for step in 0..<limit {
             var filtered = logits + (step == 0 ? firstMask : regularMask)
             filtered = timestampRules(filtered, tokens: tokens, tokenizer: tokenizer)
             try stop()
@@ -211,17 +295,20 @@ extension WhisperModel {
             total += (filtered[next] - filtered.logSumExp()).item(Float.self)
             if next == tokenizer.endOfTextId { ended = true; break }
             tokens.append(next)
-            if preview != nil, let start = PreviewDecodeGuard.repeatStart(tokens, timestampBegin: tokenizer.timestampBeginId) {
+            if let preview, let start = PreviewDecodeGuard.repeatStart(tokens, timestampBegin: tokenizer.timestampBeginId, span: preview.encode.repeatSpan) {
                 tokens.removeSubrange(start...)
                 repeated = true
                 break
             }
+            if step + 1 == limit { break }
             hidden = model.decoder(tokens: MLXArray([Int32(next)]).expandedDimensions(axis: 0), startPosition: prefix.count + step, encoderHidden: encoder, caches: &caches)
             logits = model.decoder.projectToVocab(hidden[0, -1]).asType(.float32)
             eval(logits)
         }
         preview?.encode.decoded(tokens: tokens.count, repeated: repeated, limited: !ended && !repeated)
-        return Decoded(tokens: tokens, avgLogprob: Double(total) / Double(tokens.count + 1), noSpeechProbability: noSpeech, temperature: temperature)
+        let ranOut = WhisperDecodeBudget.ranOut(maxTargetPositions: config.maxTargetPositions, prefixCount: prefix.count, tokens: tokens.count)
+        return Decoded(tokens: tokens, avgLogprob: Double(total) / Double(tokens.count + 1), noSpeechProbability: noSpeech, temperature: temperature,
+                       reachedLimit: !repeated && (!ended || ranOut))
     }
 
     private func timestampRules(_ logits: MLXArray, tokens: [Int], tokenizer: WhisperTokenizer) -> MLXArray {

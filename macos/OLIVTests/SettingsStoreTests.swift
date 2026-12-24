@@ -20,8 +20,8 @@ final class SettingsStoreTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    // Defaults: right_option / no secondary / SidecarClient.defaultEngine
-    // (typhoon-turbo-mlx) / cleanup on / no verbatim apps.
+    // Defaults: right_option / no secondary / this Mac / cleanup on / no
+    // verbatim apps.
     func testDefaults() {
         let s = OLIVSettings(defaults: defaults, keychain: InMemoryKeychain())
         XCTAssertEqual(s.hotkeyID, "right_option")
@@ -35,6 +35,8 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertTrue(s.undoHotkeyChord?.displayName.contains("Shift") == true)
         XCTAssertTrue(s.undoHotkeyChord?.displayName.contains("Z") == true)
         XCTAssertEqual(s.engineID, SidecarClient.defaultEngine)
+        XCTAssertEqual(s.place, .thisMac)
+        XCTAssertEqual(s.polisherTier, .x1)
         XCTAssertTrue(s.cleanupEnabled)
         XCTAssertEqual(s.cleanupMemoryMode, .memorySaver)
         XCTAssertTrue(s.verbatimApps.isEmpty)
@@ -114,36 +116,41 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertFalse(reloaded.duckOtherAudio)
     }
 
-    // Engine → weights-repo mapping: every LOCAL engine must declare the HF
-    // repo its weights live in (so Settings can tell "not downloaded" before
-    // the first dictate fails under HF_HUB_OFFLINE), and the cloud engine
-    // declares none. The default engine's repo must be the SAME repo
-    // onboarding downloads — one source of truth, no drift.
-    func testLocalEnginesDeclareTheirWeightsRepos() {
-        for engine in OLIVSettings.Engine.local {
-            XCTAssertNotNil(engine.repo, "\(engine.id) must declare its weights repo")
-        }
-        XCTAssertNil(OLIVSettings.Engine.groq.repo, "cloud engine needs no local weights")
-        XCTAssertEqual(OLIVSettings.Engine.typhoon.repo, RequiredModels.stt)
+    // Where dictation runs is stored, and a server's settings are only its own.
+    func testPlacePersists() {
+        let keychain = InMemoryKeychain()
+        let s = OLIVSettings(defaults: defaults, keychain: keychain)
+        var changes = 0
+        s.onChange = { changes += 1 }
+        s.place = .server
+        XCTAssertTrue(s.olivAPIEnabled, "choosing the server turns it on")
+        XCTAssertGreaterThan(changes, 0)
+        // Typing the address and the key does not send the user back here.
+        s.olivAPIURL = "https://oliv.exam"
+        s.olivAPIURL = "https://oliv.example.com"
+        s.olivAPIKey = "k"
+        s.olivAPIKey = ""
+        XCTAssertEqual(s.place, .server)
+        XCTAssertEqual(OLIVSettings(defaults: defaults, keychain: keychain).place, .server)
+
+        s.place = .thisMac
+        XCTAssertTrue(s.olivAPIEnabled, "the server stays set up")
+        XCTAssertEqual(OLIVSettings(defaults: defaults, keychain: keychain).place, .thisMac)
+
+        s.place = .server
+        s.olivAPIEnabled = false
+        XCTAssertEqual(s.place, .thisMac, "a server that is off cannot dictate")
     }
 
-    // The picker's download prompt decision: nil when the engine is ready, is
-    // cloud, or is unknown; the missing repo id when local weights are absent.
-    // `isPresent` is injected so this unit-tests without touching disk.
-    func testMissingRepoForEngine() {
-        let onlyTyphoonPresent: (String) -> Bool = { $0 == RequiredModels.stt }
-        XCTAssertNil(OLIVSettings.missingRepo(
-            for: "typhoon-turbo-mlx", isPresent: onlyTyphoonPresent))
-        XCTAssertEqual(OLIVSettings.missingRepo(
-            for: "pathumma-mlx", isPresent: onlyTyphoonPresent),
-            "kinoppy555/Pathumma-whisper-th-large-v3-mlx")
-        XCTAssertEqual(OLIVSettings.missingRepo(
-            for: "mlx-large-v3", isPresent: onlyTyphoonPresent),
-            "mlx-community/whisper-large-v3-mlx")
-        XCTAssertNil(OLIVSettings.missingRepo(
-            for: "groq-large-v3", isPresent: onlyTyphoonPresent))
-        XCTAssertNil(OLIVSettings.missingRepo(
-            for: "no-such-engine", isPresent: onlyTyphoonPresent))
+    // The large model's files can be on a disk that is not connected today.
+    func testLargeModelIsUsedOnlyWhileItsFilesAreThere() {
+        let s = OLIVSettings(defaults: defaults, keychain: InMemoryKeychain(), hasPolisher: { _ in true })
+        s.polisherTier = .x1Pro
+        func reloaded(_ large: Bool) -> PolisherTier {
+            OLIVSettings(defaults: defaults, keychain: InMemoryKeychain(), hasPolisher: { $0 == .x1 || large }).polisherTier
+        }
+        XCTAssertEqual(reloaded(false), .x1)
+        XCTAssertEqual(reloaded(true), .x1Pro, "and the choice comes back with them")
     }
 
     // Every field round-trips: set on one instance, reload from the SAME suite.
@@ -151,7 +158,6 @@ final class SettingsStoreTests: XCTestCase {
         let s = OLIVSettings(defaults: defaults, keychain: InMemoryKeychain())
         s.hotkeyID = "f19"
         s.hotkeySecondaryID = "right_control"
-        s.engineID = "mlx-large-v3"
         s.cleanupEnabled = false
         s.verbatimApps = ["com.apple.dt.xcode", "com.apple.terminal"]
         s.removeFillers = false
@@ -166,7 +172,6 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.hotkeySecondaryID, "right_control")
         XCTAssertEqual(reloaded.hotkeySecondaryKey, .rightControl)
         XCTAssertEqual(reloaded.activeHotkeys, [.f19, .rightControl])
-        XCTAssertEqual(reloaded.engineID, "mlx-large-v3")
         XCTAssertFalse(reloaded.cleanupEnabled)
         XCTAssertEqual(reloaded.verbatimApps, ["com.apple.dt.xcode", "com.apple.terminal"])
         XCTAssertFalse(reloaded.removeFillers)

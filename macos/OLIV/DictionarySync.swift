@@ -1,5 +1,7 @@
 // DictionarySync — keeps the personal Dictionary in step with the OLIV server
-// (server/docs/DICTIONARY.md), so every device shares one dictionary.
+// (server/docs/DICTIONARY.md), so every device shares one dictionary. Only
+// while dictation runs on a server: with "This Mac", no word leaves the Mac,
+// even if a server is still saved.
 //
 // Local edits are never sent as "the whole list": OLIVSettings reports each
 // change as (old, new) and this turns it into per-entry operations, queued and
@@ -10,7 +12,6 @@
 // dictionary stays local and dictation falls back to sending derived
 // vocabulary/replacements.
 
-import CryptoKit
 import Foundation
 
 /// One change to send to the server.
@@ -125,7 +126,7 @@ extension OLIVAPIClient: DictionaryRemote {}
 @MainActor
 final class DictionarySync: ObservableObject {
     enum Status: Equatable {
-        /// No OLIV API key: the dictionary lives on this Mac only.
+        /// Dictation runs on this Mac: the dictionary lives here only.
         case localOnly
         case syncing
         case synced(Date)
@@ -161,12 +162,6 @@ final class DictionarySync: ObservableObject {
             State(pending: pending.filter { if case .delete = $0 { return true } else { return false } },
                   serverSupportsDictionary: serverSupportsDictionary, account: account)
         }
-    }
-
-    /// Stable, non-reversible identity of a server + key.
-    static func accountID(_ configuration: OLIVAPIConfiguration) -> String {
-        let material = configuration.baseURL.absoluteString + "\n" + configuration.apiKey
-        return SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static let stateKey = "oliv.dictionarySync"
@@ -226,9 +221,9 @@ final class DictionarySync: ObservableObject {
     /// exactly this Mac's dictionary: sync supported, this account's state,
     /// the local entries uploaded, and nothing queued, in flight or held.
     var serverAppliesDictionary: Bool {
-        guard let configuration = settings?.olivAPIConfiguration else { return false }
+        guard let configuration = settings?.serverInUse else { return false }
         return state.serverSupportsDictionary == true
-            && state.account == Self.accountID(configuration)
+            && state.account == configuration.account
             && state.uploadedLocal && state.pending.isEmpty && state.held.isEmpty
     }
 
@@ -243,7 +238,7 @@ final class DictionarySync: ObservableObject {
         configurationChanged()
     }
 
-    /// The API URL/key changed (or the app started): sync now.
+    /// The place, the address or the key changed (or the app started): sync now.
     func configurationChanged() {
         failures = 0
         // Offer held entries again (once per launch / API change, not in a loop).
@@ -271,7 +266,7 @@ final class DictionarySync: ObservableObject {
         var ops = DictionaryOp.diff(from: old, to: new)
         guard !ops.isEmpty else { return }
         var next = state
-        if settings?.olivAPIConfiguration == nil, !running {
+        if settings?.serverInUse == nil, !running {
             // No server to send to. Never synced: nothing to remember. Synced
             // before: the next sync re-uploads everything, so only deletions
             // (one per entry) need keeping. Not while an exchange is out: its
@@ -322,7 +317,7 @@ final class DictionarySync: ObservableObject {
 
     /// One exchange with the server; reruns while edits keep arriving.
     func syncNow() async {
-        guard let settings, settings.olivAPIConfiguration != nil else {
+        guard let settings, settings.serverInUse != nil else {
             status = .localOnly
             return
         }
@@ -335,11 +330,11 @@ final class DictionarySync: ObservableObject {
         repeat {
             runAgain = false
             // Re-read each pass: the URL/key may have changed mid-request.
-            guard let configuration = settings.olivAPIConfiguration else {
+            guard let configuration = settings.serverInUse else {
                 status = .localOnly
                 return
             }
-            let account = Self.accountID(configuration)
+            let account = configuration.account
             if state.account == nil {
                 // First sync, or state saved before accounts were recorded.
                 state.account = account
@@ -367,7 +362,7 @@ final class DictionarySync: ObservableObject {
         }
         // The URL/key changed while waiting: this answer belongs to another
         // account. Leave everything queued and run again for the current one.
-        guard settings.olivAPIConfiguration.map(Self.accountID) == account else {
+        guard settings.serverInUse?.account == account else {
             runAgain = true
             return
         }
@@ -381,7 +376,7 @@ final class DictionarySync: ObservableObject {
             mergedDuplicates = []
             status = .unsupported
         case .failure(OLIVAPIError.http(let code)) where code == 401 || code == 403:
-            status = .failed(OLIVAPIError.http(code).errorDescription ?? String(localized: "The API key was rejected."))
+            status = .failed(OLIVAPIError.http(code).errorDescription ?? String(localized: "The server didn’t accept the key."))
         case .failure:
             status = .waiting
             let delay = Self.retryDelays[min(failures, Self.retryDelays.count - 1)]

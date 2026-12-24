@@ -32,6 +32,9 @@ pub struct Options {
     /// [`Self::effective_vocabulary`], so they never reach an STT prompt.
     pub screen_terms: Vec<String>,
     pub prompt: Prompt,
+    /// Smart mode (`smart` in the request, off unless asked): after the
+    /// cleanup, take out what the speaker took back. Local dictation only.
+    pub smart: bool,
 }
 
 impl Default for Options {
@@ -45,6 +48,7 @@ impl Default for Options {
             dictionary: UserDictionary::default(),
             screen_terms: Vec::new(),
             prompt: Prompt::default(),
+            smart: false,
         }
     }
 }
@@ -65,6 +69,7 @@ impl Options {
         o.cleanup = flag("cleanup", true)?;
         o.remove_fillers = flag("remove_fillers", true)?;
         o.thai_format = flag("thai_format", true)?;
+        o.smart = flag("smart", false)?;
         match body.get("vocabulary") {
             None | Some(Value::Null) => {}
             Some(Value::Array(a)) => {
@@ -166,6 +171,9 @@ pub struct Outcome {
     pub replacements_fired: usize,
     pub thai_format_fired: usize,
     pub cleanup_error: Option<String>,
+    /// What Smart mode did (see `flow::Smart::flag`); absent when it is off.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub smart_flag: String,
 }
 
 pub fn clean_text(text: &str, opts: &Options, llm: &dyn Llm) -> Outcome {

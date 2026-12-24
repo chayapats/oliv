@@ -69,6 +69,38 @@ final class SidecarClientTests: XCTestCase {
         XCTAssertEqual(result.replacementsFired, 2, "the 2-entry table was sent")
     }
 
+    // The worker runs but the model helper does not: its own error, told once,
+    // and taken back when a later warm works.
+    func testAHelperThatCannotStartIsToldAndTakenBack() throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: marker) }
+        let script = """
+        while read -r line; do
+          id=$(echo "$line" | sed 's/.*"id":\\([0-9]*\\).*/\\1/')
+          if [ -e "$0" ]; then echo "{\\"id\\":$id,\\"ok\\":true}"
+          else echo "{\\"id\\":$id,\\"ok\\":false,\\"code\\":\\"helperCannotStart\\",\\"error\\":\\"no\\",\\"reason\\":\\"dyld: gone\\"}"; fi
+        done
+        """
+        let client = SidecarClient(command: ["/bin/sh", "-c", script, marker])
+        defer { client.close() }
+        var told: [String?] = []
+        client.onCannotStart = { told.append($0) }
+        for call in [{ _ = try client.warm(cleanup: true) }, { _ = try client.dictate(samples: [0.1], cleanup: true) }] {
+            XCTAssertThrowsError(try call()) { error in
+                guard case SidecarError.helperCannotStart("dyld: gone") = error else { return XCTFail("\(error)") }
+            }
+        }
+        XCTAssertEqual(told, ["dyld: gone"])
+        FileManager.default.createFile(atPath: marker, contents: nil)
+        _ = try client.warm(cleanup: true)
+        XCTAssertEqual(told, ["dyld: gone", nil])
+
+        let nobody = SidecarClient(command: ["/nonexistent/worker"])
+        nobody.onCannotStart = { told.append($0) }
+        XCTAssertThrowsError(try nobody.ping())
+        XCTAssertEqual(told.last, "the worker cannot be launched")
+    }
+
     func testPingReturnsPID() throws {
         let client = makeClient()
         defer { client.close() }
@@ -222,22 +254,34 @@ final class SidecarClientTests: XCTestCase {
         XCTAssertNotEqual(kill(pid, 0), 0, "child pid \(pid) should no longer exist")
     }
 
-    // W3-T4: interim event lines (same id, carry "event") are surfaced to
-    // onEvent and do NOT end the read — the final reply is still returned. This
-    // is the download-progress drain: without it, the first progress line would
-    // be mistaken for the reply.
-    func testInterimEventsSurfacedBeforeFinalReply() throws {
-        let client = makeClient()
+    // The model files the worker reads: a change restarts it (that is what gives
+    // the old model's memory back), the same files again do not.
+    func testOtherModelFilesRestartTheWorkerWithThem() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("oliv-models-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("worker.sh")
+        try #"""
+        #!/bin/bash
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+          printf '{"id":%s,"ok":true,"pid":%s,"seen":"%s|%s|%s"}\n' "$id" $$ "$OLIV_CLEANUP_MODEL_DIRECTORY" "$OLIV_HEARING_FILE" "$OLIV_INFERENCE_EXECUTABLE"
+        done
+        """#.write(to: script, atomically: true, encoding: .utf8)
+        let folders = ModelFolders(root: dir, managed: true)
+        let client = SidecarClient(command: ["/bin/bash", script.path], environment: ["OLIV_INFERENCE_EXECUTABLE": "helper"],
+                                   modelEnvironment: folders.workerEnvironment(.x1))
         defer { client.close() }
-        var pcts: [Int] = []
-        let reply = try client.exchange(["cmd": "prog"], timeout: 3.0, onEvent: { event in
-            if (event["event"] as? String) == "progress",
-               let pct = (event["pct"] as? NSNumber)?.intValue {
-                pcts.append(pct)
-            }
-        })
-        XCTAssertEqual(pcts, [10, 90], "both interim progress events surfaced, in order")
-        XCTAssertEqual(reply["done"] as? Bool, true, "final reply returned, not an interim line")
+        func seen() throws -> String { try XCTUnwrap(client.exchange(["cmd": "ping"], timeout: 5)["seen"] as? String) }
+
+        let root = dir.resolvingSymlinksInPath().path
+        XCTAssertEqual(try seen(), "\(root)/oliv-x1/polisher|\(root)/oliv-x1/hearing/audio.safetensors|helper")
+        let pid = try client.ping()
+        XCTAssertFalse(client.setModelEnvironment(folders.workerEnvironment(.x1)))
+        XCTAssertEqual(try client.ping(), pid)
+        XCTAssertTrue(client.setModelEnvironment(folders.workerEnvironment(.x1Pro)))
+        XCTAssertFalse(client._isAliveForTests)
+        XCTAssertEqual(try seen(), "\(root)/oliv-x1-pro/polisher|\(root)/oliv-x1-pro/hearing/audio.safetensors|helper")
     }
 
     // Spawn failure (bad executable path) surfaces as a typed error, never a crash.

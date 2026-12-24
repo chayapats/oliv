@@ -1,6 +1,24 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "comment" : "Shown by macOS when OLIV first connects to a server on the local network. Keep in step with NSLocalNetworkUsageDescription in project.yml.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OLIV connects to a server on your network only if you choose one in Settings."
+          }
+        },
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OLIV จะต่อกับเซิร์ฟเวอร์ในเครือข่ายของคุณ เฉพาะเมื่อคุณเลือกใช้เซิร์ฟเวอร์ในการตั้งค่า"
+          }
+        }
+      }
+    },
     "NSMicrophoneUsageDescription" : {
       "comment" : "Shown by macOS when OLIV first asks for the microphone. Keep in step with NSMicrophoneUsageDescription in project.yml.",
       "extractionState" : "manual",
@@ -8,13 +26,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "OLIV records your voice only while you hold the push-to-talk key, and transcribes it locally or through the remote engine you select."
+            "value" : "OLIV listens only while you hold your key. Your voice stays on this Mac, unless you choose a server in Settings."
           }
         },
         "th" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "OLIV อัดเสียงของคุณเฉพาะตอนที่กดปุ่มพูดค้างไว้ แล้วแปลงเป็นข้อความบน Mac เครื่องนี้ หรือผ่านเอนจินระยะไกลที่คุณเลือก"
+            "value" : "OLIV ฟังเฉพาะตอนที่คุณกดปุ่มค้างไว้ เสียงของคุณอยู่บน Mac เครื่องนี้ ยกเว้นคุณเลือกใช้เซิร์ฟเวอร์ในการตั้งค่า"
           }
         }
       }

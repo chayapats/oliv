@@ -539,8 +539,7 @@ final class HotkeyMonitor {
             case .alreadyRunning:
                 return "HotkeyMonitor already started — call stop() before starting again"
             case .tapCreationFailed:
-                return "CGEvent tap could not be created — grant Input Monitoring "
-                    + "(System Settings › Privacy & Security › Input Monitoring), then relaunch"
+                return "CGEvent tap not made: Input Monitoring or Accessibility is missing"
             }
         }
     }
@@ -653,6 +652,12 @@ final class HotkeyMonitor {
 
     // MARK: Lifecycle
 
+    /// macOS asks for a missing permission by itself as soon as a tap is made,
+    /// at launch and out of the blue. OLIV's window asks, one at a time.
+    private var isAllowed: Bool {
+        CGPreflightListenEventAccess() && (!swallowsMatchedKeyEvents || CGPreflightPostEventAccess())
+    }
+
     /// Install the tap and begin listening on a dedicated run-loop thread.
     /// Throws `StartError.tapCreationFailed` when Input Monitoring is missing
     /// (the onboarding gate), `.alreadyRunning` if a tap is live.
@@ -661,6 +666,10 @@ final class HotkeyMonitor {
         if eventTap != nil {
             stateLock.unlock()
             throw StartError.alreadyRunning
+        }
+        guard isAllowed else {
+            stateLock.unlock()
+            throw StartError.tapCreationFailed
         }
         state = PushToTalkStateMachine() // fresh state per start(), like _reset_state()
         holdTracker.reset()

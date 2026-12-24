@@ -64,14 +64,14 @@ struct ResultReportView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: SettingsStyle.noteCorner))
 
             // Each part of an edit under its own label: what was selected (or
             // translated), what was asked, and what came of it.
             switch draft.base.kind {
             case .dictation:
                 editor("What OLIV typed", text: $draft.typed)
-                editor("Raw transcript, before cleanup", text: $draft.raw)
+                editor("What OLIV heard, before tidying up", text: $draft.raw)
                 editor("What you meant to say (optional)", text: $draft.meant)
             case .command:
                 editor("Selected text", text: $draft.source, compact: true)
@@ -82,7 +82,7 @@ struct ResultReportView: View {
             case .translation:
                 editor("Thai that was translated", text: $draft.source, compact: true)
                 editor("Result: what OLIV typed", text: $draft.typed, compact: true)
-                editor("Raw transcript, before cleanup", text: $draft.raw, compact: true)
+                editor("What OLIV heard, before tidying up", text: $draft.raw, compact: true)
                 editor("What you expected (optional)", text: $draft.meant, compact: true)
             }
 
@@ -106,34 +106,33 @@ struct ResultReportView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
-            HStack {
+            HStack(spacing: 14) {
                 Spacer()
                 Button("Cancel", action: onClose)
+                    .buttonStyle(.settingsText)
                     .keyboardShortcut(.cancelAction)
                 Button("Open in Browser") {
                     draft.submit()
                     onClose()
                 }
+                .buttonStyle(.settingsPrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(draft.typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
         .frame(width: 540)
+        .background(SettingsStyle.canvas)
     }
 
     /// `compact`: an edit's report has more boxes; keep the window on screen.
-    private func editor(_ title: LocalizedStringKey, text: Binding<String>, compact: Bool = false) -> some View {
+    private func editor(_ title: LocalizedStringResource, text: Binding<String>, compact: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.callout.weight(.medium))
-            TextEditor(text: text)
-                .font(.body)
-                .frame(minHeight: compact ? 40 : 52, maxHeight: compact ? 76 : 110)
-                .scrollContentBackground(.hidden)
-                .padding(4)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
+                .accessibilityHidden(true)   // the field says it
+            OLIVTextField(label: String(localized: title), text: text, fontSize: 13,
+                          minLines: compact ? 2 : 3, maxLines: compact ? 4 : 6, onCancel: onClose)
         }
     }
 

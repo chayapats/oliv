@@ -1,6 +1,5 @@
 import Foundation
 @preconcurrency import AVFoundation
-import HuggingFace
 import MLX
 import MLXLLM
 import MLXLMCommon
@@ -9,16 +8,21 @@ import MLXLMCommon
 enum RuntimeError: Error { case invalidRequest, invalidModel, missingModel, invalidLanguage, invalidAudio }
 
 actor ModelRuntime {
-    static let repositories = [
-        "typhoon-turbo-mlx": "chayapats/typhoon-whisper-turbo-mlx",
-        "pathumma-mlx": "kinoppy555/Pathumma-whisper-th-large-v3-mlx",
-        "mlx-large-v3": "mlx-community/whisper-large-v3-mlx",
-    ]
-    // Developer experiments only; the app's model/download UI remains Gemma.
-    static let cleanupRepository = ProcessInfo.processInfo.environment["OLIV_CLEANUP_REPOSITORY"]
-        ?? "mlx-community/gemma-4-e2b-it-4bit"
+    /// The one speech engine. The id is the slot, whatever weights are in it: it
+    /// must match the Rust worker and the app's `X1Profile.turboID`.
+    static let speechEngine = "oliv-typhoon-bi-v2"
+    // The app downloads and checks the models. This helper only reads the
+    // folders it is told, and never connects to anything.
+    static let speechDirectory = ProcessInfo.processInfo.environment["OLIV_WHISPER_MODEL_DIRECTORY"]
+    static let cleanupDirectory = ProcessInfo.processInfo.environment["OLIV_CLEANUP_MODEL_DIRECTORY"]
+    /// The audio encoder of the cleanup model, in a file of its own: the
+    /// text weights' folder holds no audio. Without it the model only reads.
+    static let hearingFile = ProcessInfo.processInfo.environment["OLIV_HEARING_FILE"].map { URL(fileURLWithPath: $0) }
+    /// The longest recording the encoder was trained on.
+    static let longestHearing = 30 * 16_000
+    private var hearing: GemmaAudio?
+    private var openings = PromptOpenings()
     private var whisper: WhisperModel?
-    private var engine: String?
     private var cleanup: Task<ModelContainer, Error>?
     private var cleanupLoadEpoch: UInt64 = 0
     private var residency = CleanupResidency()
@@ -32,7 +36,6 @@ actor ModelRuntime {
               let seconds = Double(raw), seconds.isFinite, seconds >= 0 else { return 30 }
         return min(seconds, 3600)
     }()
-    private let cache = HubCache.default
 
     private func monitorMemoryPressure() {
         guard memoryPressure == nil else { return }
@@ -82,69 +85,65 @@ actor ModelRuntime {
     private func evictCleanup(epoch: UInt64) {
         guard residency.canEvict(epoch: epoch) else { return }
         cleanup = nil
+        hearing = nil
+        openings = PromptOpenings()
         residency.didEvict()
         cleanupIdleTask = nil
         Memory.clearCache()
+        limitWork()
     }
 
     private func prewarmCleanup() async throws {
         beginCleanupUse()
         defer { endCleanupUse() }
         _ = try await cleanupModel()
+        warmHearing()
         Memory.clearCache()
     }
 
-    private func snapshot(_ repository: String) throws -> URL {
-        guard let repo = Repo.ID(rawValue: repository),
-              let config = cache.cachedFilePath(repo: repo, kind: .model, revision: "main", filename: "config.json")
-        else { throw RuntimeError.missingModel }
-        let directory = config.deletingLastPathComponent()
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        guard files.contains(where: { ["safetensors", "npz"].contains($0.pathExtension) }),
-              files.filter({ ["safetensors", "npz"].contains($0.pathExtension) }).allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
-        else { throw RuntimeError.missingModel }
-        let index = directory.appendingPathComponent("model.safetensors.index.json")
-        if FileManager.default.fileExists(atPath: index.path) {
-            guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any],
-                  let mapping = object["weight_map"] as? [String: String], !mapping.isEmpty,
-                  Set(mapping.values).allSatisfy({ filename in
-                      guard !filename.contains("/"), filename.hasSuffix(".safetensors") else { return false }
-                      let url = directory.appendingPathComponent(filename)
-                      guard FileManager.default.fileExists(atPath: url.path) else { return false }
-                      return (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map { $0 > 0 } ?? false
-                  }) else { throw RuntimeError.missingModel }
-        } else if repository == Self.cleanupRepository && !files.contains(where: { $0.lastPathComponent == "model.safetensors" }) {
-            // A partial sharded Gemma download is not a complete cached model.
-            throw RuntimeError.missingModel
-        }
-        return directory
+    /// The audio encoder loads with the model, not in the first dictation.
+    private func warmHearing() {
+        guard hearing == nil, cleanup != nil, let file = Self.hearingFile, let ears = try? GemmaAudio(file: file) else { return }
+        if let heard = ears.encode([Float](repeating: 0, count: 16_000)) { eval(heard) }
+        hearing = ears
+        Memory.clearCache()
+        limitWork()
     }
 
     private func loadWhisper(_ selected: String) async throws -> WhisperModel {
-        if engine == selected, let whisper { return whisper }
-        guard let repo = Self.repositories[selected] else { throw RuntimeError.invalidModel }
-        // Release the previous STT weights before loading another multi-GB model.
-        whisper = nil; engine = nil; Memory.clearCache()
+        guard selected == Self.speechEngine else { throw RuntimeError.invalidModel }
+        if let whisper { return whisper }
+        guard let path = Self.speechDirectory else { throw RuntimeError.missingModel }
+        Memory.clearCache()
         let resources = ProcessInfo.processInfo.environment["OLIV_WHISPER_TOKENIZER"]
             ?? URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("whisper-tokenizer").path
-        let loaded = try await WhisperModel.fromDirectory(try snapshot(repo), tokenizerDirectory: URL(fileURLWithPath: resources))
-        whisper = loaded; engine = selected
+        let loaded = try await WhisperModel.fromDirectory(URL(fileURLWithPath: path, isDirectory: true),
+                                                          tokenizerDirectory: URL(fileURLWithPath: resources))
+        whisper = loaded
+        limitWork()
         return loaded
     }
 
+    /// What a request may use on top of the models. MLX otherwise queues work far
+    /// ahead of the GPU, with the memory for all of it, most of all while the
+    /// recogniser listens. At the limit it waits for work to finish instead.
+    static let work = 256 << 20
+
+    private func limitWork() { Memory.memoryLimit = Memory.activeMemory + Self.work }
+
     private func cleanupModel() async throws -> ModelContainer {
         if let cleanup { return try await cleanup.value }
-        let directory: URL
-        if let path = ProcessInfo.processInfo.environment["OLIV_CLEANUP_MODEL_DIRECTORY"] {
-            directory = URL(fileURLWithPath: path, isDirectory: true)
-        } else { directory = try snapshot(Self.cleanupRepository) }
-        let task = Task {
-            try await LLMModelFactory.shared.loadContainer(from: directory, using: LocalTokenizerLoader())
-        }
+        guard let path = Self.cleanupDirectory else { throw RuntimeError.missingModel }
+        let task = Task { try await GemmaLoader.container(from: URL(fileURLWithPath: path, isDirectory: true)) }
         cleanupLoadEpoch &+= 1
+        openings = PromptOpenings()
         let epoch = cleanupLoadEpoch
         cleanup = task
-        do { return try await task.value }
+        do {
+            let model = try await task.value
+            limitWork()
+            return model
+        }
         catch {
             if cleanupLoadEpoch == epoch { cleanup = nil }
             throw error
@@ -157,37 +156,87 @@ actor ModelRuntime {
 
     /// The answer and why generation stopped: "stop" when the model ended
     /// it, "length" when it was still writing at `maxTokens` (the text is cut
-    /// off), "cancelled", or "unknown" when the stream gave no reason.
-    private func generate(_ content: String, maxTokens: Int = 200) async throws -> (text: String, stopReason: String) {
+    /// off).
+    private func generate(_ content: String, draft: (text: String, margin: Float?)? = nil, maxTokens: Int = 200) async throws -> (text: String, stopReason: String) {
+        beginCleanupUse()
+        defer { endCleanupUse() }
+        return try await answer(content, draft: draft, maxTokens: maxTokens, from: cleanupModel())
+    }
+
+    /// Greedy. `samples`: a recording to hear too, at the end of the user's turn.
+    private func answer(_ content: String, samples: [Float]? = nil, draft: (text: String, margin: Float?)? = nil, maxTokens: Int, from container: ModelContainer) async throws -> (text: String, stopReason: String) {
+        func tokens(_ content: String) async throws -> [Int] {
+            try await container.prepare(input: UserInput(prompt: content, additionalContext: ["enable_thinking": false])).text.tokens.asArray(Int.self)
+        }
+        let spoken = try await tokens(content)
+        let around = draft.map { content.replacingOccurrences(of: $0.text, with: "") }
+        let other = if let around { try await tokens(around) } else { [Int]() }
+        nonisolated(unsafe) let ears = hearing, openings = openings
+        return try await container.perform { context in
+            guard let model = context.model as? Gemma4Model else { throw RuntimeError.invalidModel }
+            let embedding = try GemmaHearing.embedding(of: model).heard
+            let opening = try openings.cache(for: spoken, other: other, model: model) {
+                try model.newCache(parameters: nil).map { RewindableCache(window: $0.maxSize) }
+            }
+            let cache = opening.cache
+            var prompt = spoken
+            if let samples {
+                guard let audio = ears?.encode(samples) else { throw RuntimeError.invalidAudio }
+                let place = try GemmaHearing.place(audio.dim(1), in: spoken)
+                let scaled = audio / GemmaHearing.scale(of: model)
+                eval(scaled)
+                prompt = place.tokens
+                (embedding.audio, embedding.at) = (scaled, place.at - opening.known)
+            }
+            // Only the cache of the prompt is computed, not a score for every word
+            // of the vocabulary at every place, nor the layers above the cache's.
+            let start = prompt.count - 1, step = samples == nil ? 512 : prompt.count
+            for from in stride(from: opening.known, to: start, by: step) {
+                _ = model(MLXArray(Array(prompt[from..<min(from + step, start)])).expandedDimensions(axis: 0), cache: cache)
+                eval(cache)
+            }
+            embedding.audio = nil
+            cache.forEach { $0.floor = start }
+            // Without a draft nothing is guessed, and it writes a word at a time.
+            let drafted = draft.map { context.tokenizer.encode(text: $0.text, addSpecialTokens: false) } ?? []
+            let answer = GuessedWriting.write(after: prompt[start], draft: drafted, maxTokens: maxTokens, scored: draft?.margin != nil, cache: cache, model: model)
+            var written = answer.tokens
+            if let margin = draft?.margin, answer.stopReason == "stop", !written.isEmpty {
+                written = SecondThoughts.settle(answer, draft: drafted, margin: margin, after: prompt[start], from: start, cache: cache,
+                                                model: model, tokenizer: context.tokenizer)
+            }
+            Memory.clearCache()
+            return (context.tokenizer.decode(tokenIds: written, skipSpecialTokens: true), answer.stopReason)
+        }
+    }
+
+    /// Answers `content` after hearing `samples` too.
+    private func hear(_ content: String, samples: [Float], draft: (text: String, margin: Float?)?, maxTokens: Int) async throws -> (text: String, stopReason: String) {
+        guard let file = Self.hearingFile, samples.count <= Self.longestHearing else { throw RuntimeError.invalidRequest }
         beginCleanupUse()
         defer { endCleanupUse() }
         let model = try await cleanupModel()
-        let input = try await model.prepare(input: UserInput(prompt: content, additionalContext: ["enable_thinking": false]))
-        let stream = try await model.generate(input: input, parameters: GenerateParameters(maxTokens: maxTokens, temperature: 0))
-        var text = "", stopReason = "unknown"
-        for await event in stream {
-            switch event {
-            case .chunk(let chunk): text += chunk
-            case .info(let info): stopReason = Self.name(info.stopReason)
-            default: break
-            }
-        }
-        Memory.clearCache()
-        return (text, stopReason)
+        if hearing == nil { hearing = try GemmaAudio(file: file); limitWork() }
+        return try await answer(content, samples: samples, draft: draft, maxTokens: maxTokens, from: model)
     }
 
-    static func name(_ reason: GenerateStopReason) -> String {
-        switch reason {
-        case .stop: "stop"
-        case .length: "length"
-        case .cancelled: "cancelled"
-        }
+    /// How the final transcription went, for measurements: windows decoded,
+    /// decode passes they took, the temperature of the answers kept, the
+    /// windows whose kept answer ran out of decoder positions, and the windows
+    /// that held no speech. No text.
+    static func decodeSummary(_ windows: [[WhisperModel.DecodeAttempt]]) -> [String: Any] {
+        let kept = windows.compactMap(\.last).filter { !$0.discarded }
+        return ["windows": windows.count,
+                "passes": windows.reduce(0) { $0 + $1.count },
+                "max_temperature": Double(kept.map(\.temperature).max() ?? 0),
+                "limited": kept.filter(\.reachedLimit).count,
+                "silent": windows.count - kept.count]
     }
 
     func handle(_ request: [String: Any]) async throws -> [String: Any] {
         guard let cmd = request["cmd"] as? String else { throw RuntimeError.invalidRequest }
         monitorMemoryPressure()
-        let selected = request["engine"] as? String ?? "typhoon-turbo-mlx"
+        let selected = request["engine"] as? String ?? Self.speechEngine
         switch cmd {
         case "ping": return ["ok": true, "runtime": "native-mlx"]
         case "stt_load":
@@ -202,22 +251,27 @@ actor ModelRuntime {
             }
             let model = try await loadWhisper(selected)
             let result = try model.transcribe(samples, language: request["language"] as? String,
-                initialPrompt: request["initial_prompt"] as? String, fallback: selected != "mlx-large-v3")
-            return ["ok": true, "text": result.text, "avg_logprob": result.avgLogprob, "language": result.language]
+                initialPrompt: request["initial_prompt"] as? String, fallback: true)
+            var reply: [String: Any] = ["ok": true, "text": result.text, "avg_logprob": result.avgLogprob,
+                                        "language": result.language, "decode": Self.decodeSummary(result.windows)]
+            if request["decode_detail"] as? Bool == true {
+                reply["decode_detail"] = result.windows.map { $0.map { attempt -> [String: Any] in
+                    ["temperature": Double(attempt.temperature), "tokens": attempt.tokens,
+                     "avg_logprob": attempt.avgLogprob, "ratio": attempt.compressionRatio,
+                     "limited": attempt.reachedLimit, "seconds": attempt.audioSeconds,
+                     "discarded": attempt.discarded]
+                } }
+            }
+            return reply
         case "generate":
             guard let content = request["content"] as? String else { throw RuntimeError.invalidRequest }
             let maxTokens = min(max((request["max_tokens"] as? Int) ?? 200, 1), Self.maxGenerationTokens)
-            // Voice editing refuses an answer that stopped for any reason but
-            // "stop" (transform_generation in oliv-sidecar); cleanup ignores it.
-            let generation = try await generate(content, maxTokens: maxTokens)
+            // Both cleanup (`cleanup_generation`) and voice editing (`transform_generation`)
+            // refuse an answer that hit `max_tokens` before finishing.
+            let generation = request["pcm_b64"] == nil
+                ? try await generate(content, draft: Self.draft(request), maxTokens: maxTokens)
+                : try await hear(content, samples: Self.audio(request), draft: Self.draft(request), maxTokens: maxTokens)
             return ["ok": true, "generation": generation.text, "stop_reason": generation.stopReason]
-        case "tokenize":
-            guard let content = request["content"] as? String else { throw RuntimeError.invalidRequest }
-            beginCleanupUse()
-            defer { endCleanupUse() }
-            let model = try await cleanupModel()
-            let input = try await model.prepare(input: UserInput(prompt: content, additionalContext: ["enable_thinking": false]))
-            return ["ok": true, "tokens": input.text.tokens.asArray(Int.self)]
         case "llm_warm":
             if let raw = request["recording_token"] as? String {
                 guard let token = UUID(uuidString: raw) else { throw RuntimeError.invalidRequest }
@@ -232,14 +286,14 @@ actor ModelRuntime {
                     let loadOnly = request["load_only"] as? Bool == true
                     cleanupWarmTask = Task {
                         if loadOnly { try? await self.prewarmCleanup() }
-                        else { _ = try? await self.generate(content) }
+                        else { _ = try? await self.generate(content); self.warmHearing() }
                         self.cleanupWarmTask = nil
                     }
                 }
                 return ["ok": true, "cleanup_warming": true]
             }
             if request["load_only"] as? Bool == true { try await prewarmCleanup() }
-            else { _ = try await generate(content) }
+            else { _ = try await generate(content); warmHearing() }
             return ["ok": true, "cleanup_warming": false]
         case "llm_release_warm":
             guard let raw = request["recording_token"] as? String,
@@ -263,43 +317,15 @@ actor ModelRuntime {
                     "cleanup_users": residency.users, "cleanup_idle_seconds": cleanupIdleSeconds,
                     "cleanup_recordings": residency.recordings.count,
                     "mlx_active_bytes": Memory.activeMemory, "mlx_cache_bytes": Memory.cacheMemory]
-        case "download":
-            guard let repos = request["repos"] as? [String], repos.count <= 4,
-                  repos.allSatisfy({ Set(Self.repositories.values).union([Self.cleanupRepository]).contains($0) })
-            else { throw RuntimeError.invalidRequest }
-            var downloaded = [String]()
-            for repository in repos {
-                if (try? snapshot(repository)) != nil {
-                    downloaded.append(repository)
-                    emit(["id": request["id"] ?? NSNull(), "event": "progress", "repo": repository, "pct": 100])
-                    continue
-                }
-                do {
-                    let configuration = URLSessionConfiguration.ephemeral
-                    configuration.timeoutIntervalForRequest = 120
-                    configuration.timeoutIntervalForResource = 24 * 3600
-                    let client = HubClient(session: URLSession(configuration: configuration), host: URL(string: "https://huggingface.co")!, cache: cache)
-                    let id = request["id"] ?? NSNull()
-                    _ = try await client.downloadSnapshot(of: Repo.ID(rawValue: repository)!, matching: ["*.json", "*.safetensors", "*.npz", "*.model", "*.txt", "LICENSE*"], progressHandler: { progress in
-                        emit(["id": id, "event": "progress", "repo": repository, "pct": Int(min(1, max(0, progress.fractionCompleted)) * 100)])
-                    })
-                    _ = try snapshot(repository)
-                    downloaded.append(repository)
-                } catch {
-                    return ["ok": false, "downloaded": downloaded, "failed_repo": repository, "error": "Model download failed; check network and available disk space"]
-                }
-            }
-            return ["ok": true, "downloaded": downloaded]
         default: throw RuntimeError.invalidRequest
         }
     }
 
     /// Previews encode at least this much audio (seconds)…
     static let previewFloorSeconds = 10.0
-    /// …or the audio plus this much silence, whichever is longer. Measured in
-    /// #46: mid-sentence previews were about as close to the final as with
-    /// the full 30 s window, at about 30% of the encoder's time; 6–8 s floors
-    /// were faster but further off.
+    /// …or the audio plus this much silence, whichever is longer. Previews in the
+    /// middle of a sentence are then about as close to the final text as with the
+    /// full 30 s window, and take much less of the encoder's time.
     static let previewTailSeconds = 2.0
 
     /// Live preview: greedy, no temperature fallback, no prompt, and only on
@@ -311,7 +337,7 @@ actor ModelRuntime {
     private func preview(_ samples: [Float], engine selected: String, seq: Int, request: [String: Any],
                          audioSeconds: Double) -> [String: Any] {
         let cancellation = PreviewCancellation.shared
-        guard engine == selected, let whisper else { return ["ok": true, "text": "", "skipped": "notLoaded"] }
+        guard selected == Self.speechEngine, let whisper else { return ["ok": true, "text": "", "skipped": "notLoaded"] }
         let encode = WhisperModel.PreviewEncode(
             floorSeconds: (request["preview_floor"] as? Double).map { min(30, max(0, $0)) } ?? Self.previewFloorSeconds,
             tailSeconds: (request["preview_tail"] as? Double).map { min(30, max(0, $0)) } ?? Self.previewTailSeconds)
@@ -338,6 +364,13 @@ actor ModelRuntime {
     static func seconds(since start: ContinuousClock.Instant) -> Double {
         let elapsed = start.duration(to: .now)
         return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+    }
+
+    /// The text most of the answer will be, and how much surer than of its words
+    /// the model must be of others to write them, if it is to think twice.
+    static func draft(_ request: [String: Any]) -> (text: String, margin: Float?)? {
+        guard let text = request["draft"] as? String, !text.isEmpty else { return nil }
+        return (text, (request["margin"] as? Double).flatMap { $0.isFinite ? Float($0) : nil })
     }
 
     static func audio(_ request: [String: Any]) throws -> [Float] {

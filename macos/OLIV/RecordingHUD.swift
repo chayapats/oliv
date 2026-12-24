@@ -13,7 +13,7 @@
 //     window) so multi-display users see it where they're looking.
 //     hasShadow=false; the SwiftUI pill draws its own material chrome.
 //
-//   • RECORDING → a live waveform: ~27 bars scrolling right-to-left, heights
+//   • RECORDING → a live waveform: 15 bars scrolling right-to-left, heights
 //     driven by the REAL RMS levels AudioCapture streams (throttled to ~24 Hz),
 //     smoothed so it glides instead of jitters. On screen the bars are Core
 //     Animation layers: the glide is computed outside this process (see
@@ -21,8 +21,13 @@
 //     level meter (no scrolling).
 //
 //   • PROCESSING (key released, STT+cleanup in flight) → the same pill switches
-//     to a calm indeterminate state: gentle breathing dots + "Transcribing…"
+//     to a calm indeterminate state: gentle breathing dots + "Writing it down…"
 //     (a static waveform glyph under Reduce Motion).
+//
+//   • NOTICE → something needs the user: what happened, and under it what to do
+//     next ("It’s copied. Press ⌘V"). Read aloud when VoiceOver is on.
+//
+//   The pill never names an engine: only what it is doing.
 //
 //   • Show/hide are quick alpha fades; hide() orders the panel out when done
 //     and empties the view: a hidden window does not stop SwiftUI, and the
@@ -45,6 +50,48 @@ import SwiftUI
 /// started — showing the recording pill here is what made a whole utterance
 /// vanish into a dead mic without the user ever being told.
 enum HUDPhase: Equatable { case warming, recording, processing, notice }
+
+/// What the pill says when something needs the user: what happened, and what to
+/// do next. A plain confirmation has no title.
+struct HUDNotice: Equatable {
+    var title: String?
+    let text: String
+    let symbol: String
+
+    /// Long enough to read twice: a notice with a title asks for something.
+    var duration: TimeInterval { title == nil ? 2.4 : 4.5 }
+
+    /// The paste could not be typed (no Accessibility, or a password field).
+    static var textCopied: HUDNotice {
+        HUDNotice(title: String(localized: "Couldn’t paste here"),
+                  text: String(localized: "It’s copied. Press ⌘V"), symbol: "doc.on.clipboard")
+    }
+
+    /// The key came up before the microphone gave any sound.
+    static var micNotReady: HUDNotice {
+        HUDNotice(title: String(localized: "The microphone wasn’t ready"),
+                  text: String(localized: "Hold the key and say it again"), symbol: "mic.slash.fill")
+    }
+
+    static var micFailed: HUDNotice {
+        HUDNotice(title: String(localized: "Couldn’t open the microphone"),
+                  text: String(localized: "Try again, or choose another one in Settings"), symbol: "mic.slash.fill")
+    }
+
+    /// `reason` comes from the server client, already in the user's language.
+    static func notTranscribed(_ reason: String?) -> HUDNotice {
+        HUDNotice(title: String(localized: "Nothing was typed"),
+                  text: reason ?? String(localized: "Hold the key and say it again"),
+                  symbol: "exclamationmark.triangle.fill")
+    }
+
+    /// The recording reached its longest length; the text up to there is typed.
+    static func cutOff(minutes: Int) -> HUDNotice {
+        HUDNotice(title: String(localized: "The end was cut off"),
+                  text: String(localized: "You can speak for \(minutes) minutes at a time"),
+                  symbol: "exclamationmark.triangle.fill")
+    }
+}
 
 /// Owns the NSPanel + the SwiftUI host and exposes the three verbs the
 /// coordinator drives: show(phase:), update(level:), hide(). @MainActor — all UI.
@@ -69,8 +116,7 @@ final class RecordingHUDController {
     /// native-fullscreen terminal hosts (iTerm2 + herdr). Still below screen-saver.
     private static let panelLevel: NSWindow.Level = .popUpMenu
 
-    func setEngine(_ engineID: String) { model.engineID = engineID }
-    /// Command mode / translation label for the next pill (plain dictation shows the engine).
+    /// What the next pill says it is listening for.
     func setMode(_ mode: DictationMode) { model.mode = mode }
 
     /// Show (or re-purpose) the pill in `phase`. Idempotent: an already-visible
@@ -134,27 +180,41 @@ final class RecordingHUDController {
         }
     }
 
-    /// A1/A2: show a brief, self-dismissing notice (icon + `text`) — the
+    /// A plain one-line notice (a confirmation).
+    func notice(_ text: String, systemImage: String, duration: TimeInterval? = nil) {
+        notice(HUDNotice(text: text, symbol: systemImage), duration: duration)
+    }
+
+    /// A1/A2: show a brief, self-dismissing notice — the
     /// end-of-utterance feedback for a failure/fallback. Shown REGARDLESS of the
     /// "show recording indicator" preference (that gates the cosmetic waveform;
     /// an error the user can't see defeats the whole reliability pass). If the
     /// processing pill is still up it morphs in place; otherwise it fades in.
     /// Auto-hides after `duration`, unless a newer notice or a new recording has
     /// taken over in the meantime (generation + phase guard).
-    func notice(_ text: String, systemImage: String, duration: TimeInterval = 2.4) {
+    func notice(_ notice: HUDNotice, duration: TimeInterval? = nil) {
         noticeToken += 1
         let token = noticeToken
         model.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        model.noticeText = text
-        model.noticeSymbol = systemImage
+        model.notice = notice
         show(phase: .notice)
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+        announce(notice)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (duration ?? notice.duration)) { [weak self] in
             guard let self = self,
                   self.noticeToken == token,       // no newer notice replaced it
                   self.model.phase == .notice      // not superseded by a recording
             else { return }
             self.hide()
         }
+    }
+
+    /// The pill never takes the focus, so VoiceOver would pass over it.
+    private func announce(_ notice: HUDNotice) {
+        guard NSWorkspace.shared.isVoiceOverEnabled else { return }
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: [notice.title, notice.text].compactMap { $0 }.joined(separator: ". "),
+            .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
     }
 
     /// Fade the pill out and order it off screen. Idempotent.
@@ -271,13 +331,12 @@ final class RecordingHUDController {
 /// value that also drives the Reduce-Motion meter.
 @MainActor
 final class HUDModel: ObservableObject {
-    static let barCount = 27
+    static let barCount = 15
 
     @Published var phase: HUDPhase = .recording
     /// False while the pill is off screen: the view is then empty, so nothing
     /// left in the last phase (the breathing dots) keeps asking for frames.
     @Published var isShown = true
-    @Published var engineID: String?
     @Published var mode: DictationMode = .dictate
     @Published var reduceMotion = false
     @Published var level: Float = 0
@@ -285,8 +344,7 @@ final class HUDModel: ObservableObject {
     /// Momentary "I heard you, still busy" pulse (see RecordingHUDView).
     @Published var emphasized = false
     /// A1/A2 notice content (rendered only in the `.notice` phase).
-    @Published var noticeText = ""
-    @Published var noticeSymbol = "exclamationmark.circle"
+    @Published var notice = HUDNotice(text: "", symbol: "exclamationmark.circle")
     /// Live preview (#26): already tail-truncated; empty = compact pill.
     @Published var preview = LivePreviewLine(settled: "", tentative: "")
 
@@ -339,11 +397,22 @@ private extension Color {
 /// its shadow; the pill is anchored bottom-centre inside it.
 enum HUDLayout {
     static let compact = CGSize(width: 220, height: 56)
+    /// Recording for Command mode or translation: the header says more.
+    static let mode = CGSize(width: 304, height: 56)
     /// Two lines of 14 pt text with room for Thai marks above and below.
     static let preview = CGSize(width: 340, height: 88)
     static let canvasInset: CGFloat = 14
     static let canvas = CGSize(width: preview.width + 2 * canvasInset,
                                height: preview.height + 2 * canvasInset)
+
+    /// nil for a notice: that pill is as large as its text, up to `preview`.
+    static func size(phase: HUDPhase, mode dictation: DictationMode, showsPreview: Bool) -> CGSize? {
+        switch phase {
+        case .notice: return nil
+        case .recording: return showsPreview ? preview : dictation == .dictate ? compact : mode
+        case .warming, .processing: return compact
+        }
+    }
 }
 
 struct RecordingHUDView: View {
@@ -352,9 +421,20 @@ struct RecordingHUDView: View {
     var body: some View {
         Group {
             if model.isShown {
-                pill
-                    .frame(width: model.showsPreview ? HUDLayout.preview.width : HUDLayout.compact.width,
-                           height: model.showsPreview ? HUDLayout.preview.height : HUDLayout.compact.height)
+                let size = HUDLayout.size(phase: model.phase, mode: model.mode, showsPreview: model.showsPreview)
+                content
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(width: size?.width, height: size?.height)
+                    .frame(minWidth: HUDLayout.compact.width, minHeight: HUDLayout.compact.height)
+                    .background { chrome }
+                    // Busy-press acknowledgement: a quick scale pulse when the user presses
+                    // the hotkey while the previous utterance is still processing. The
+                    // press is (correctly) not acted on — but silence read as "hotkey is
+                    // broken" in real use, so the pill visibly reacts instead.
+                    .scaleEffect(model.emphasized ? 1.07 : 1.0)
+                    .animation(model.reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.55),
+                               value: model.emphasized)
                     .animation(model.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85),
                                value: model.showsPreview)
             }
@@ -363,36 +443,14 @@ struct RecordingHUDView: View {
         .frame(width: HUDLayout.canvas.width, height: HUDLayout.canvas.height, alignment: .bottom)
     }
 
-    private var pill: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)   // vibrancy — respects light/dark
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08))
-                )
-                .shadow(color: .black.opacity(0.22), radius: 8, y: 2)
-            if model.showsPreview {
-                LivePreviewPillContent(model: model)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-            } else {
-                VStack(spacing: 4) {
-                    if model.phase != .notice {
-                        HUDHeaderLabel(model: model)
-                    }
-                    content
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-        }
-        // Busy-press acknowledgement: a quick scale pulse when the user presses
-        // the hotkey while the previous utterance is still processing. The
-        // press is (correctly) not acted on — but silence read as "hotkey is
-        // broken" in real use, so the pill visibly reacts instead.
-        .scaleEffect(model.emphasized ? 1.07 : 1.0)
-        .animation(.spring(response: 0.22, dampingFraction: 0.55), value: model.emphasized)
+    private var chrome: some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(.ultraThinMaterial)   // vibrancy — respects light/dark
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(model.emphasized ? 0.3 : 0.08))
+            )
+            .shadow(color: .black.opacity(0.22), radius: 8, y: 2)
     }
 
     @ViewBuilder private var content: some View {
@@ -400,51 +458,30 @@ struct RecordingHUDView: View {
         case .warming:
             ProcessingView(reduceMotion: model.reduceMotion, label: String(localized: "Getting the mic ready…"))
         case .recording:
-            if model.reduceMotion {
-                LevelMeterView(level: CGFloat(model.level))
-            } else {
-                WaveformBarsView(history: model.history)
-            }
+            ListeningView(model: model)
         case .processing:
             ProcessingView(reduceMotion: model.reduceMotion, label: model.mode.processingLabel)
         case .notice:
-            NoticeView(text: model.noticeText, systemImage: model.noticeSymbol)
+            NoticeView(notice: model.notice)
         }
     }
 }
 
-/// The pill's top line: the Command mode or translation badge, so a mode is
-/// never a surprise, otherwise the engine. The same on the compact pill and
-/// with live-preview text.
-private struct HUDHeaderLabel: View {
+/// Recording: what it listens for and a live waveform on top; the newest words
+/// below, once there are any, in a fixed two-line area (older words drop off
+/// the front, so the pill never changes size while held).
+private struct ListeningView: View {
     @ObservedObject var model: HUDModel
 
     var body: some View {
-        if let label = model.mode.hudLabel {
-            Label(label, systemImage: model.mode.hudSymbol)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(SettingsStyle.accent)
-        } else if let engineID = model.engineID {
-            let execution = DictationExecution(engineID: engineID)
-            Label(execution.label, systemImage: execution.systemImage)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-/// Recording with live-preview text (#26): the mode or engine and a small live
-/// waveform on top, the newest words below in a fixed two-line area (older
-/// words drop off the front, so the pill never changes size while held).
-private struct LivePreviewPillContent: View {
-    @ObservedObject var model: HUDModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                HUDHeaderLabel(model: model)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                Text(verbatim: model.mode.listeningLabel)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(SettingsStyle.accent)
                     .lineLimit(1)
-                Spacer(minLength: 8)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
                 Group {
                     if model.reduceMotion {
                         LevelMeterView(level: CGFloat(model.level))
@@ -452,38 +489,56 @@ private struct LivePreviewPillContent: View {
                         WaveformBarsView(history: model.history)
                     }
                 }
-                .frame(width: 140, height: 16)
+                .frame(width: 88, height: 18)
+                .accessibilityHidden(true)
             }
-            // Settled words solid; the newest, still-moving ones dimmer.
-            (Text(model.preview.settled).foregroundStyle(.primary)
-                + Text(model.preview.tentative).foregroundStyle(.secondary))
-                .font(.system(size: 14, weight: .medium))
-                .lineSpacing(2)
-                .lineLimit(2)
-                .truncationMode(.head)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if model.showsPreview {
+                // Settled words solid; the newest, still-moving ones dimmer.
+                (Text(model.preview.settled).foregroundStyle(.primary)
+                    + Text(model.preview.tentative).foregroundStyle(.secondary))
+                    .font(.system(size: 14, weight: .medium))
+                    .lineSpacing(2)
+                    .lineLimit(2)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
     }
 }
 
-/// A1/A2 notice: a warning glyph + a short message. Text wraps to two lines and
-/// scales down a little so a slightly-longer message still fits the fixed pill.
+extension DictationMode {
+    /// The pill's first line while the key is held: a mode is never a surprise.
+    var listeningLabel: String {
+        switch self {
+        case .dictate: return String(localized: "Listening", comment: "Recording pill, while the key is held")
+        case .translate: return String(localized: "Listening · Thai → English", comment: "Recording pill while translation is on")
+        case .command: return String(localized: "Say what to change", comment: "Recording pill in Command mode, with text selected")
+        }
+    }
+}
+
+/// What happened, and what to do next.
 private struct NoticeView: View {
-    let text: String
-    let systemImage: String
+    let notice: HUDNotice
 
     var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15))
-                .foregroundStyle(.secondary)
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .minimumScaleFactor(0.75)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: notice.title == nil ? .center : .firstTextBaseline, spacing: 9) {
+            Image(systemName: notice.symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(notice.title == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(WindowStyle.warning))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                if let title = notice.title {
+                    Text(verbatim: title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(WindowStyle.warning)
+                }
+                Text(verbatim: notice.text)
+                    .font(.system(size: notice.title == nil ? 13 : 14, weight: .medium))
+                    .foregroundStyle(.primary)
+            }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -681,7 +736,7 @@ private struct LevelMeterView: View {
 }
 
 /// Indeterminate state: calm breathing dots (or a static glyph under Reduce
-/// Motion) plus a short label. Shared by `processing` ("Transcribing…") and
+/// Motion) plus a short label. Shared by `processing` ("Writing it down…") and
 /// `warming` ("Getting the mic ready…") — no progress is known in either.
 private struct ProcessingView: View {
     let reduceMotion: Bool

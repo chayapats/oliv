@@ -1,6 +1,6 @@
 # จุดที่ Rust ตั้งใจให้ต่างจาก Oliv (Python)
 
-golden ทุกไฟล์ใน `tests/golden/` (fixture สาธารณะ ดู `tests/golden/README.md`) ผ่าน 100% ไม่มีเคสไหนถูกลบหรือข้าม รายการข้างล่างเป็นพฤติกรรมที่ Rust ตั้งใจทำต่างจาก Python ส่วนใหญ่ golden ไม่ได้ครอบ เคส golden ที่ต่าง (§7, §11, §12) อยู่ใน `tests/known_diffs/<ไฟล์ golden>` แต่ละบรรทัดมี `args`, `kwargs`, ค่าที่ golden คาดไว้ (`oliv`), ค่าของ Rust (`out`) และหัวข้อ (`why`) test แทนค่าที่คาดไว้ด้วย `out` และตรวจว่าแต่ละรายการตรงกับเคสเดียวพอดี และ `oliv` ยังตรงกับ golden
+golden ทุกไฟล์ใน `tests/golden/` (fixture สาธารณะ ดู `tests/golden/README.md`) ผ่าน 100% ไม่มีเคสไหนถูกลบหรือข้าม รายการข้างล่างเป็นพฤติกรรมที่ Rust ตั้งใจทำต่างจาก Python ส่วนใหญ่ golden ไม่ได้ครอบ เคส golden ที่ต่าง (§7, §11, §12, §17) อยู่ใน `tests/known_diffs/<ไฟล์ golden>` แต่ละบรรทัดมี `args`, `kwargs`, ค่าที่ golden คาดไว้ (`oliv`), ค่าของ Rust (`out`) และหัวข้อ (`why`) และมี `prompt` ด้วยถ้า fixture มี (`clean_ex`) test แทนค่าที่คาดไว้ด้วย `out` และตรวจว่าแต่ละรายการตรงกับเคสเดียวพอดี และ `oliv` ยังตรงกับ golden
 
 ## 1. LLM ล้มเหลวหรือ timeout
 
@@ -139,6 +139,12 @@ Oliv ไม่มีขั้นนี้ งานของ LLM คือเข
 การลบ การแก้หนึ่งหรือสองตัวอักษร `ๆ` และการแก้ที่เขียนคำใน vocabulary หรือ dictionary ของผู้ใช้ (ทั้งคำ) ยังอยู่ ถ้ามีการคืน flag จะเป็น `ok-thaiKept` แทน `ok` ข้อเสียที่ยอมรับ: การแก้ที่ LLM ทำถูก (คำที่ถอดเพี้ยนแล้ว LLM แก้เป็นคำที่ถูก) ก็ถูกคืนด้วย และผู้ใช้ที่ต้องการชื่อไทยเป็นอักษรโรมันต้องใส่ตัวสะกดนั้นใน dictionary
 
 Mac ทำขั้นนี้ที่ตำแหน่งเดียวกัน แต่ก่อนหน้านั้น Mac ยังคืนการแก้คำไทยที่อยู่ใน vocabulary (`protect_listed_terms`, `ok-termKept`) และแก้คำด้วย vocabulary ไทยกับชื่อ Latin ก่อนเรียก LLM ซึ่ง server ยังไม่มี ผลจึงต่างจาก Mac ได้เมื่อ vocabulary มีคำไทยหรือชื่อ Latin golden ไม่มีเคสที่ต่าง unit test อยู่ใน `oliv-text-core` (`src/cleanup_guard.rs`) และ test vector ที่ใช้ร่วมกับ Mac อยู่ใน `tests/cleanup_guards.rs`
+
+## 17. คำที่ถูกแทนไม่ถูกเว้นวรรคออกจากเครื่องหมายวรรคตอนข้างมัน
+
+Oliv เติมช่องว่างทั้งสองข้างของคำที่ vocabulary, ตารางคำในตัว หรือ legacy replacement แทนเข้าไป จึงเว้นวรรคระหว่างคำกับเครื่องหมายวรรคตอนที่ติดอยู่ (`Graphana.` เมื่อมี Grafana ในรายการได้ `Grafana .`) STT ที่ใส่เครื่องหมายวรรคตอนเองทำให้เจอบ่อย Rust ใช้ `pyu::pads_replacement` จาก `oliv-text-core` (ตัวเดียวกับ Mac) ซึ่งเว้นวรรคเฉพาะข้างที่ติดตัวอักษร ตัวเลข หรือภาษาไทย ไม่เว้นข้างที่ติดช่องว่าง เครื่องหมายวรรคตอน หรือสัญลักษณ์
+
+golden ต่างกัน 2 เคสใน `vocab_correct.jsonl`, 6 เคสใน `dictate.jsonl` และ 6 เคสใน `clean_ex.jsonl` (`Grafana, คูเบอร์เนติส` ได้ `Grafana, Kubernetes` แทน `Grafana , Kubernetes` และ `... Kubernetes: ` ได้ `Kubernetes:` แทน `Kubernetes :`) อยู่ใน `tests/known_diffs/` ของแต่ละไฟล์ เคสใน `clean_ex.jsonl` ต่างกันแค่ `prompt` known diff ของไฟล์นี้จึงระบุ `prompt` ด้วย ฝั่ง Mac รายการเดียวกันอยู่ใน `ATTACHED_PUNCTUATION` (`rust/crates/oliv-text*/tests/common/mod.rs`)
 
 ## ส่วนที่ไม่ได้พอร์ต (อยู่นอก v1)
 

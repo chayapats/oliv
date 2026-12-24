@@ -8,6 +8,7 @@
 use crate::Result;
 use crate::metrics::segment;
 use crate::worker::Worker;
+use crate::{contextasr, models};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -396,11 +397,10 @@ pub fn run(args: Args) -> Result<()> {
         ));
     }
     let mut runtime = Worker::new_with_env(&args.runtime_dir, "oliv-sidecar", &[], &env)?;
-    // Load only the cleanup model, once, untimed: `warm` skips the speech
-    // model for the cloud engine id.
+    // Load the models once, untimed.
     let warm = Instant::now();
     runtime.request(
-        json!({"cmd":"warm","engine":"groq-large-v3","cleanup":true}),
+        json!({"cmd":"warm","engine":models::ENGINE,"cleanup":true}),
         Duration::from_secs(600),
     )?;
     println!(
@@ -488,11 +488,11 @@ pub fn run(args: Args) -> Result<()> {
         }
     }
     let label = if args.label.is_empty() {
-        "gemma-4-e2b-it-4bit".to_string()
+        contextasr::CLEANUP_MODEL.to_string()
     } else {
         args.label.clone()
     };
-    let report = json!({"label":label,"model":"mlx-community/gemma-4-e2b-it-4bit",
+    let report = json!({"label":label,"model":contextasr::CLEANUP_MODEL,
         "prompt_dir":args.prompt_dir,"summary":by_mode,"cases":rows});
     write(&args.out, &report)?;
     println!("{}", table(&report["summary"]));

@@ -23,6 +23,9 @@ public struct WhisperConfig: Codable, Sendable {
     public var decoderStartTokenId: Int
 
     public var scaleEmbedding: Bool
+    /// The shortest window, in seconds, the encoder was trained on; nil for a
+    /// model that only knows Whisper's 30 s. OLIV's own key.
+    public var shortestWindow: Double?
 
     enum CodingKeys: String, CodingKey {
         case modelType = "model_type"
@@ -42,6 +45,7 @@ public struct WhisperConfig: Codable, Sendable {
         case padTokenId = "pad_token_id"
         case decoderStartTokenId = "decoder_start_token_id"
         case scaleEmbedding = "scale_embedding"
+        case shortestWindow = "shortest_window"
 
         // OpenAI / mlx-whisper layout (mlx-community/whisper-*).
         case nMels = "n_mels"
@@ -129,6 +133,7 @@ public struct WhisperConfig: Codable, Sendable {
         padTokenId = try c.decodeIfPresent(Int.self, forKey: .padTokenId) ?? 50257
         decoderStartTokenId = try c.decodeIfPresent(Int.self, forKey: .decoderStartTokenId) ?? 50258
         scaleEmbedding = try c.decodeIfPresent(Bool.self, forKey: .scaleEmbedding) ?? false
+        shortestWindow = try c.decodeIfPresent(Double.self, forKey: .shortestWindow)
     }
 
     public func encode(to encoder: Swift.Encoder) throws {
@@ -150,6 +155,7 @@ public struct WhisperConfig: Codable, Sendable {
         try c.encode(padTokenId, forKey: .padTokenId)
         try c.encode(decoderStartTokenId, forKey: .decoderStartTokenId)
         try c.encode(scaleEmbedding, forKey: .scaleEmbedding)
+        try c.encodeIfPresent(shortestWindow, forKey: .shortestWindow)
     }
 }
 

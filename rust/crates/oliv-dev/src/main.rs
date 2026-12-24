@@ -1,6 +1,11 @@
 //! Native developer benchmarks. Private transcripts go only to explicit files.
 mod contextasr;
+mod flow;
+mod long;
 mod metrics;
+mod models;
+mod rewrite;
+mod smart;
 mod speakers;
 mod voice_edit;
 mod worker;
@@ -51,6 +56,14 @@ enum Task {
     },
     /// Command mode and translation (voice editing) on the on-device model.
     VoiceEdit(voice_edit::Args),
+    /// Long dictations: the whole text, the same every time, in bounded time.
+    Long(long::Args),
+    /// Score a rewriting cleanup: close to the meant text, same numbers, no added words.
+    FlowScore(flow::Args),
+    /// The trained Smart mode rewrite off line: the terms a transcript is shown with, and what is kept of an answer.
+    Rewrite(rewrite::Args),
+    /// Smart mode beside the standard cleanup: what it changes and the time it adds.
+    Smart(smart::Args),
     /// Write a private HTML report; never exports recordings or publishes pages.
     Report {
         #[arg(long)]
@@ -67,7 +80,7 @@ struct Eval {
     audio_root: PathBuf,
     #[arg(long, default_value = "build/native-runtime")]
     runtime_dir: PathBuf,
-    #[arg(long, default_value = "typhoon-turbo-mlx")]
+    #[arg(long, default_value = crate::models::ENGINE)]
     engine: String,
     #[arg(long)]
     no_cleanup: bool,
@@ -96,6 +109,14 @@ struct Eval {
     /// speaker says are visible), before the `--screen-text` snippets.
     #[arg(long)]
     screen_keywords: bool,
+    /// Smart mode, as the Mac app asks for it (cleanup only).
+    #[arg(long)]
+    smart: bool,
+    /// Filler removal and Thai formatting on every clip, as the Mac app sends
+    /// them with its default settings (otherwise only bucket `fl` removes
+    /// fillers).
+    #[arg(long)]
+    app_defaults: bool,
 }
 fn read_json(path: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
@@ -182,6 +203,10 @@ pub(crate) struct Pipeline {
     pub screen: Vec<String>,
     /// Also put each clip's own `keywords` on that screen, first.
     pub screen_keywords: bool,
+    /// Smart mode on every clip (only with cleanup, as the app sends it).
+    pub smart: bool,
+    /// Filler removal and Thai formatting on every clip (with cleanup).
+    pub app_defaults: bool,
 }
 impl Pipeline {
     pub(crate) fn start(&self, runtime_dir: &Path) -> Result<Worker> {
@@ -223,6 +248,13 @@ impl Pipeline {
                 _ => {}
             }
         }
+        if self.cleanup && self.smart {
+            request["smart"] = true.into();
+        }
+        if self.cleanup && self.app_defaults {
+            request["remove_fillers"] = true.into();
+            request["thai_format"] = true.into();
+        }
         if let Some(dict) = row.get("dictionary") {
             request["dictionary"] = dict.clone();
         }
@@ -259,6 +291,7 @@ impl Pipeline {
             "t_stt",
             "t_cleanup",
             "cleanup_error",
+            "smart_flag",
         ] {
             clip[key] = reply[key].clone();
         }
@@ -352,6 +385,8 @@ fn evaluate(args: Eval) -> Result<()> {
         no_llm: args.no_llm,
         screen,
         screen_keywords: args.screen_keywords,
+        smart: args.smart,
+        app_defaults: args.app_defaults,
     };
     // A replay decodes nothing: skip loading STT (cleanup loads lazily).
     let mut runtime = if args.replay.is_some() {
@@ -382,11 +417,9 @@ fn evaluate(args: Eval) -> Result<()> {
     } else {
         args.label
     };
-    let cleanup_model = std::env::var("OLIV_CLEANUP_MODEL_DIRECTORY")
-        .or_else(|_| std::env::var("OLIV_CLEANUP_REPOSITORY"))
-        .unwrap_or_else(|_| "mlx-community/gemma-4-e2b-it-4bit".into());
+    let cleanup_model = models::path(models::CLEANUP);
     let report = json!({"label":label,"runtime":"native","engine":args.engine,"cleanup_model":if args.no_cleanup {Value::Null}else{json!(cleanup_model)},
-        "manifest":manifest,"runtime_dir":args.runtime_dir,"no_vocab":args.no_vocab,"no_llm":args.no_llm,
+        "manifest":manifest,"runtime_dir":args.runtime_dir,"no_vocab":args.no_vocab,"no_llm":args.no_llm,"smart":args.smart,"app_defaults":args.app_defaults,
         "latency_scope":if args.replay.is_some(){"cleanup replay; excludes ASR"}else{"end-to-end native pipeline; includes audio conversion"},
         "stt":{"replay":args.replay},"screen_text":args.screen_text,"screen_keywords":args.screen_keywords,"metric_version":"newmm_nfc_v1","overall":summarize(&clips),"aggregate":aggregate(&clips),"clips":clips,"missing":[]});
     write_json(&args.out, &report)?;
@@ -531,5 +564,9 @@ fn main() -> Result<()> {
         Task::Contextasr { task } => contextasr::main(task),
         Task::Speakers { task } => speakers::main(task),
         Task::VoiceEdit(args) => voice_edit::run(args),
+        Task::Long(args) => long::run(args),
+        Task::FlowScore(args) => flow::run(args),
+        Task::Rewrite(args) => rewrite::run(args),
+        Task::Smart(args) => smart::run(args),
     }
 }

@@ -1,3 +1,4 @@
+use crate::models;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -50,12 +51,9 @@ impl Worker {
             "OLIV_WHISPER_TOKENIZER",
             directory.join("whisper-tokenizer"),
         );
-        if std::env::var_os("HF_HOME").is_none()
-            && let Some(home) = std::env::var_os("HOME")
-        {
-            let cache = Path::new(&home).join("Library/Application Support/OLIV/models");
-            if cache.is_dir() {
-                command.env("HF_HOME", cache);
+        for variable in [models::SPEECH, models::CLEANUP, models::HEARING] {
+            if let Some(path) = models::path(variable) {
+                command.env(variable, path);
             }
         }
         let mut child = command

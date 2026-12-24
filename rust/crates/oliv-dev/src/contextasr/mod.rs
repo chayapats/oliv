@@ -7,6 +7,7 @@ mod report;
 pub mod score;
 
 use crate::Result;
+use crate::models::{self, fingerprint};
 use crate::worker::Worker;
 use base64::Engine;
 use clap::{Args, Subcommand};
@@ -69,10 +70,11 @@ pub struct RunArgs {
     pub conditions: String,
     /// asr = pure STT; vocab = cleanup without the LLM (dictionary + vocabulary);
     /// full = cleanup with the LLM; app = full plus the app's default filler
-    /// removal and Thai formatting.
+    /// removal and Thai formatting; smart = full in Smart mode (through the
+    /// sidecar: the trained model is not in `--llm-cache` replays).
     #[arg(long, default_value = "full")]
     pub pipeline: String,
-    #[arg(long, default_value = "typhoon-turbo-mlx")]
+    #[arg(long, default_value = crate::models::ENGINE)]
     pub engine: String,
     #[arg(long, default_value = "build/native-runtime")]
     pub runtime_dir: PathBuf,
@@ -396,7 +398,12 @@ pub fn pipeline_fields(pipeline: &str) -> Result<Value> {
         "vocab" => json!({"cleanup": true, "cleanup_llm": false}),
         "full" => json!({"cleanup": true}),
         "app" => json!({"cleanup": true, "remove_fillers": true, "thai_format": true}),
-        _ => return Err(format!("Unknown pipeline {pipeline:?} (asr, vocab, full, app)").into()),
+        "smart" => json!({"cleanup": true, "smart": true}),
+        _ => {
+            return Err(
+                format!("Unknown pipeline {pipeline:?} (asr, vocab, full, app, smart)").into(),
+            );
+        }
     })
 }
 
@@ -422,29 +429,8 @@ pub(crate) fn command_line(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// HF snapshot revision of a model in the app cache, when present.
-pub(crate) fn model_revision(repo: &str) -> Option<String> {
-    let hf_home = std::env::var_os("HF_HOME").map(PathBuf::from).or_else(|| {
-        std::env::var_os("HOME")
-            .map(|h| Path::new(&h).join("Library/Application Support/OLIV/models"))
-    })?;
-    let dir = hf_home
-        .join("hub")
-        .join(format!("models--{}", repo.replace('/', "--")));
-    std::fs::read_to_string(dir.join("refs/main"))
-        .ok()
-        .map(|s| s.trim().to_owned())
-}
-
-pub fn engine_repo(engine: &str) -> &str {
-    match engine {
-        "typhoon-turbo-mlx" => "chayapats/typhoon-whisper-turbo-mlx",
-        "pathumma-mlx" => "kinoppy555/Pathumma-whisper-th-large-v3-mlx",
-        "mlx-large-v3" => "mlx-community/whisper-large-v3-mlx",
-        other => other,
-    }
-}
-pub const CLEANUP_REPO: &str = "mlx-community/gemma-4-e2b-it-4bit";
+/// How reports name the cleanup model; its fingerprint says which one it was.
+pub const CLEANUP_MODEL: &str = "oliv-x1/polisher";
 
 fn environment(args: &RunArgs) -> Result<Value> {
     let sidecar = args.runtime_dir.join("oliv-sidecar");
@@ -455,8 +441,8 @@ fn environment(args: &RunArgs) -> Result<Value> {
     Ok(json!({
         "git_commit": commit, "git_dirty": dirty,
         "sidecar_sha256": file_sha256(&sidecar)?, "inference_sha256": file_sha256(&inference)?,
-        "engine_repo": engine_repo(&args.engine), "engine_revision": model_revision(engine_repo(&args.engine)),
-        "cleanup_repo": CLEANUP_REPO, "cleanup_revision": model_revision(CLEANUP_REPO),
+        "engine_repo": args.engine, "engine_revision": fingerprint(models::SPEECH),
+        "cleanup_repo": CLEANUP_MODEL, "cleanup_revision": fingerprint(models::CLEANUP),
         "cleanup_prompt": std::env::var("OLIV_CLEANUP_PROMPT").unwrap_or_else(|_| "v2".into()),
         "macos": command_line("sw_vers", &["-productVersion"]),
         "chip": command_line("sysctl", &["-n", "machdep.cpu.brand_string"]),
@@ -645,7 +631,10 @@ fn run(args: RunArgs) -> Result<()> {
             .collect(),
         None => Vec::new(),
     };
-    let uses_llm = args.pipeline == "full" || args.pipeline == "app";
+    let uses_llm = matches!(args.pipeline.as_str(), "full" | "app" | "smart");
+    if args.pipeline == "smart" && args.llm_cache.is_some() {
+        return Err("--pipeline smart runs through the sidecar: leave out --llm-cache".into());
+    }
     let selected = data.select(args.limit, &args.seed);
     let replay = match &args.stt_replay {
         Some(path) => Some(replay_transcripts(path, &selected)?),
@@ -729,13 +718,13 @@ fn run(args: RunArgs) -> Result<()> {
         let llm = match &args.llm_cache {
             Some(path) => {
                 let identity = replay::LlmIdentity {
-                    model_repo: CLEANUP_REPO.into(),
+                    model_repo: CLEANUP_MODEL.into(),
                     model_revision: env["cleanup_revision"].as_str().map(str::to_owned),
                     helper_sha256: inference_sha.clone(),
                 };
                 if uses_llm && identity.model_revision.is_none() {
                     return Err(format!(
-                        "--llm-cache: no {CLEANUP_REPO} snapshot revision (refs/main) under HF_HOME, so cached replies can't be tied to a model"
+                        "--llm-cache: no cleanup model ({}), so cached replies can't be tied to one", models::CLEANUP
                     )
                     .into());
                 }

@@ -824,7 +824,7 @@ mod tests {
             },
         ];
         let (summary, md) = speakers_report(
-            &json!({"git_commit":"abcdef123","engine":"typhoon-turbo-mlx"}),
+            &json!({"git_commit":"abcdef123","engine":"oliv-typhoon-bi-v2"}),
             &speakers,
             &clips,
             &groups,

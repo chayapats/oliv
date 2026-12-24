@@ -26,6 +26,12 @@ private struct Incoming: @unchecked Sendable { let request: [String: Any] }
 @main
 struct InferenceMain {
     static func main() async {
+        // The system's malloc keeps large freed blocks for later: 190 MB once the
+        // tokenizer is read. It looks at this setting only as a process starts.
+        if getenv("MallocLargeCache") == nil {
+            setenv("MallocLargeCache", "0", 1)
+            execv(CommandLine.arguments[0], CommandLine.unsafeArgv)
+        }
         _ = protocolOutput
         dup2(STDERR_FILENO, STDOUT_FILENO)
         signal(SIGPIPE, SIG_IGN)

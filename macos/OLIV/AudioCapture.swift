@@ -736,7 +736,7 @@ final class AudioCapture {
                 AudioComponentInstanceDispose(unit)
             }
             if !completed {
-                NSLog("OLIV AudioCapture: disposing an unstarted \(backend.label) unit did not "
+                NSLog("%@", "OLIV AudioCapture: disposing an unstarted \(backend.label) unit did not "
                     + "return within \(AudioCapture.stopTimeout)s — abandoning it")
             }
             return error
@@ -1058,7 +1058,7 @@ final class AudioCapture {
         generation &+= 1
         bufferLock.unlock()
 
-        NSLog("OLIV AudioCapture: retired the voice-processing unit — \(reason)"
+        NSLog("%@", "OLIV AudioCapture: retired the voice-processing unit — \(reason)"
             + (completed ? "" : " (its teardown wedged and was abandoned)"))
     }
 
@@ -1149,7 +1149,7 @@ final class AudioCapture {
             unit, kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioUnitScope_Global, 0,
             &ducking, UInt32(MemoryLayout<AUVoiceIOOtherAudioDuckingConfiguration>.size))
         guard bypassStatus != noErr || agcStatus != noErr || duckStatus != noErr else { return }
-        NSLog("OLIV AudioCapture: voice-processing unit kept some defaults "
+        NSLog("%@", "OLIV AudioCapture: voice-processing unit kept some defaults "
             + "(bypass \(bypassStatus), AGC \(agcStatus), ducking \(duckStatus))")
     }
 
@@ -1200,7 +1200,7 @@ final class AudioCapture {
         bufferLock.unlock()
         guard report else { return }
         DispatchQueue.main.async {
-            NSLog("OLIV AudioCapture: the input device delivered \(frames) frames but the "
+            NSLog("%@", "OLIV AudioCapture: the input device delivered \(frames) frames but the "
                 + "buffer holds \(capacity) — DROPPING AUDIO. This capture is lost.")
         }
     }
@@ -1394,7 +1394,7 @@ final class AudioCapture {
             // corrupt the next capture. Port of app/audio.py "leak the wedged stream,
             // salvage the audio" — a few hundred KB beats a callback firing into
             // freed memory. `sessionRef` is already nil, so this object is reusable.
-            NSLog("OLIV AudioCapture: input unit teardown did not return within "
+            NSLog("%@", "OLIV AudioCapture: input unit teardown did not return within "
                 + "\(AudioCapture.stopTimeout)s — abandoning wedged unit and its session "
                 + "(port of app/audio.py hardened stop)")
         }
@@ -1501,12 +1501,12 @@ final class AudioCapture {
                 NSLog("OLIV AudioCapture: input device is live (first non-zero frame)")
             }
             if forcedLive {
-                NSLog("OLIV AudioCapture: input device produced only digital silence for "
+                NSLog("%@", "OLIV AudioCapture: input device produced only digital silence for "
                     + "\(AudioCapture.liveWaitTimeout)s — capturing anyway; "
                     + "is the right mic selected?")
             }
             if reportCap {
-                NSLog("OLIV AudioCapture: capture hit the "
+                NSLog("%@", "OLIV AudioCapture: capture hit the "
                     + "\(limitSeconds)s ceiling — dropping further "
                     + "audio for this capture (missed release / stuck hotkey?)")
             }

@@ -25,11 +25,11 @@ options:
 # Resolved by xcodebuild via SPM at build time (needs network the first time,
 # then cached in DerivedData). Pinned exact so the embedded Sparkle.framework
 # matches the bin/ tools (generate_keys / sign_update / generate_appcast) that
-# scripts/release.sh drives — both come from the same 2.9.4 release.
+# scripts/release.sh drives — both come from the same 2.9.6 release.
 packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.9.4
+    exactVersion: 2.9.6
 
   MLXSwift:
     url: https://github.com/ml-explore/mlx-swift
@@ -37,12 +37,6 @@ packages:
   MLXSwiftLM:
     url: https://github.com/ml-explore/mlx-swift-lm
     revision: 3615fe461c7c8c5ff90c40c70ca30e8b46399727
-  Transformers:
-    url: https://github.com/huggingface/swift-transformers
-    exactVersion: 1.1.6
-  HuggingFace:
-    url: https://github.com/huggingface/swift-huggingface
-    exactVersion: 0.8.1
 
 targets:
   OLIVSemantic:
@@ -71,16 +65,12 @@ targets:
     platform: macOS
     sources:
       - path: OLIVInference
-        excludes: [Resources, UPSTREAM.md, LICENSE-mlx-audio-swift, LICENSE-mlx-whisper]
+        excludes: [Resources, UPSTREAM.md, LICENSE-mlx-audio-swift, LICENSE-mlx-whisper, LICENSE-mlx-vlm]
     dependencies:
       - package: MLXSwift
         products: [MLX, MLXNN, MLXFast, MLXRandom]
       - package: MLXSwiftLM
         products: [MLXLLM, MLXLMCommon]
-      - package: Transformers
-        product: Tokenizers
-      - package: HuggingFace
-        product: HuggingFace
     settings:
       base:
         ARCHS: arm64
@@ -95,7 +85,11 @@ targets:
   OLIV:
     type: application
     platform: macOS
-    sources: [OLIV]
+    sources:
+      - path: OLIV
+      # The list of model files the app downloads and checks (ModelManifest).
+      - path: ../models/oliv-x1.json
+        buildPhase: resources
     dependencies:
       # Sparkle framework linked + embedded into Contents/Frameworks. Its nested
       # code (XPCServices, Autoupdate, Updater.app) is re-signed with hardened
@@ -118,8 +112,19 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # Translated in OLIV/InfoPlist.xcstrings; keep both in step.
         NSMicrophoneUsageDescription: >-
-          OLIV records your voice only while you hold the push-to-talk key,
-          and transcribes it locally or through the remote engine you select.
+          OLIV listens only while you hold your key. Your voice stays on this
+          Mac, unless you choose a server in Settings.
+        NSLocalNetworkUsageDescription: >-
+          OLIV connects to a server on your network only if you choose one in
+          Settings.
+        # The app itself allows plain HTTP only for this Mac and private
+        # addresses (OLIVAPIConfiguration.isPrivate). macOS counts all of them
+        # as local except 100.64.0.0/10, which Tailscale uses.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            100.64.0.0/10:
+              NSExceptionAllowsInsecureHTTPLoads: true
         # --- Sparkle auto-update (W5-T1) ---------------------------------- #
         # The appcast lives on the public repo's releases; Sparkle only needs
         # public assets.
@@ -140,8 +145,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.oliv.app
-        MARKETING_VERSION: 0.2.2
-        CURRENT_PROJECT_VERSION: 19
+        MARKETING_VERSION: 0.3.0
+        CURRENT_PROJECT_VERSION: 23
         OLIV_DEFAULT_API_URL: ""
         # App icon from OLIV/Assets.xcassets (the "light" export set from
         # oliv_logo_assets/ — cream rounded square, transparent corners).
@@ -182,6 +187,8 @@ targets:
       # The live preview's decode guards (#46) have no MLX: tested directly.
       - path: OLIVInference/Whisper/PreviewDecodeGuard.swift
       - path: OLIVInference/CleanupResidency.swift
+      - path: OLIVInference/SecondThoughtsChanges.swift
+      - path: OLIVInference/GuessedWritingPlace.swift
     dependencies:
       - target: OLIV
     settings:

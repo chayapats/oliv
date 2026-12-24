@@ -244,4 +244,16 @@ final class TextInjectorTests: XCTestCase {
         XCTAssertTrue(result.usedFallback)
         XCTAssertEqual(zCalls, 0)
     }
+
+    // What the end of a dictation says: nothing after a paste, "press ⌘V" when
+    // the text could only be put on the clipboard (a password field).
+    func testPasteOutcomeTellsAPasteFromTheClipboard() {
+        let injector = TextInjector(pasteboard: pasteboard)
+        injector.postAccessCheck = { true }
+        injector.cmdVPoster = { true }
+        injector.secureInputCheck = { false }
+        XCTAssertEqual(DictationController.paste("hello", with: injector), .pastedOK)
+        injector.secureInputCheck = { true }
+        XCTAssertEqual(DictationController.paste("secret note", with: injector), .pasteNeedsManual)
+    }
 }

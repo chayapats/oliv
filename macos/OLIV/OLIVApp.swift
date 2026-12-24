@@ -1,11 +1,9 @@
-// OLIV — local Thai+English push-to-talk dictation, menu-bar shell (W3-T1).
+// OLIV — Thai+English push-to-talk dictation.
 //
-// Architecture: this Swift app owns ALL macOS
-// integration — menu-bar UI, the push-to-talk hotkey (W3-T2), audio capture
-// (W3-T2), paste-at-cursor (W3-T2), onboarding + settings (W3-T4) — and
-// delegates text/transport to Rust and MLX inference to a lazy native helper
-// (W3-T3). The Python prototype under ../app remains a reference harness; this
-// app is the shippable product.
+// The app lives in the menu bar and has one window (MainWindow.swift). This
+// Swift app owns ALL macOS integration — the menu, the window, the push-to-talk
+// hotkey, audio capture, paste-at-cursor — and delegates text and transport to
+// a Rust worker and the model to a lazy native helper.
 
 import SwiftUI
 
@@ -14,62 +12,63 @@ import SwiftUI
 // then hands off to `OLIVApp.main()` for the normal menu-bar launch.
 struct OLIVApp: App {
     // The coordinator (W3-T4) owns AppState, the settings/permissions/model
-    // stores, the DictationController, and onboarding. Constructed by SwiftUI as
-    // the NSApplicationDelegate; it starts the pipeline + auto-shows onboarding
-    // in applicationDidFinishLaunching.
+    // stores, the DictationController and the window. Constructed by SwiftUI as
+    // the NSApplicationDelegate; it starts the pipeline and opens the window in
+    // applicationDidFinishLaunching.
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @AppStorage(TextScale.key) private var textScale = 1.0
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContentView()
-                .environmentObject(appDelegate.appState)
-                .environmentObject(appDelegate)
-                .environmentObject(appDelegate.settings)
+            MenuContentView(appState: appDelegate.appState, settings: appDelegate.settings,
+                            permissions: appDelegate.permissions, store: appDelegate.store,
+                            coordinator: appDelegate)
         } label: {
-            // The menu-bar label is the app's only always-visible surface
-            // (LSUIElement = no Dock icon): the icon doubles as the recording-
-            // state indicator AND carries the "setup needed" badge (W3-T4).
-            MenuBarLabel(appState: appDelegate.appState, coordinator: appDelegate)
+            // The app's only always-visible surface: the icon doubles as the
+            // recording-state indicator and says when something is in the way.
+            MenuBarLabel(appState: appDelegate.appState, settings: appDelegate.settings,
+                         permissions: appDelegate.permissions, store: appDelegate.store)
         }
-
-        Settings {
-            SettingsView()
-                .environmentObject(appDelegate.appState)
-                .environmentObject(appDelegate.settings)
-                .environmentObject(appDelegate.dictionarySync)
-                .environmentObject(appDelegate.models)
-                .environmentObject(appDelegate.permissions)
-                .environmentObject(appDelegate)
+        // The main menu, there while the window is open.
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { appDelegate.showMainWindow(.settings) }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .toolbar) {
+                Button("Larger Text") { textScale = TextScale.next(after: textScale) }
+                    .keyboardShortcut("+", modifiers: .command)
+                    .disabled(textScale >= TextScale.steps.last!)
+                Button("Smaller Text") { textScale = TextScale.previous(before: textScale) }
+                    .keyboardShortcut("-", modifiers: .command)
+                    .disabled(textScale <= TextScale.steps.first!)
+                Button("Normal Text Size") { textScale = 1 }
+                    .keyboardShortcut("0", modifiers: .command)
+                    .disabled(textScale == 1)
+                Divider()
+            }
+            CommandGroup(replacing: .help) {
+                Link("OLIV on GitHub", destination: URL(string: "https://github.com/chayapats/oliv")!)
+            }
         }
-        .defaultSize(width: 980, height: 740)
-        .windowResizability(.contentMinSize)
     }
 }
 
-/// The menu-bar icon: the live dictation-status symbol, overlaid (while idle)
-/// with a warning when a required permission/model is missing.
+/// The menu-bar icon: what a dictation is doing, or, between dictations,
+/// whether one could start.
 struct MenuBarLabel: View {
     @ObservedObject var appState: AppState
-    @ObservedObject var coordinator: AppDelegate
+    @ObservedObject var settings: OLIVSettings
+    @ObservedObject var permissions: PermissionsModel
+    @ObservedObject var store: ModelStore
+
+    private var state: HomeState {
+        .current(appState: appState, settings: settings, permissions: permissions, store: store)
+    }
 
     var body: some View {
-        Image(systemName: symbol)
-            .accessibilityLabel("OLIV: \(accessibilityLabel)")
-    }
-
-    private var symbol: String {
-        // Recording/processing keep their own live symbol so state is never
-        // hidden; the badge only shows in the resting (idle) state.
-        if coordinator.needsAttention && appState.status == .idle {
-            return "exclamationmark.triangle"
-        }
-        return appState.status.symbolName
-    }
-
-    private var accessibilityLabel: String {
-        if coordinator.needsAttention && appState.status == .idle {
-            return String(localized: "\(appState.status.label) — setup needed")
-        }
-        return appState.status.label
+        Image(systemName: appState.status == .idle ? state.symbolName : appState.status.symbolName)
+            .accessibilityLabel(Text(verbatim: "OLIV: \(MenuContentView.statusLine(appState.status, state, key: nil))"))
     }
 }

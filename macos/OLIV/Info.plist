@@ -27,8 +27,23 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>100.64.0.0/10</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>OLIV connects to a server on your network only if you choose one in Settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>OLIV records your voice only while you hold the push-to-talk key, and transcribes it locally or through the remote engine you select.</string>
+	<string>OLIV listens only while you hold your key. Your voice stays on this Mac, unless you choose a server in Settings.</string>
 	<key>OLIVDefaultAPIURL</key>
 	<string>$(OLIV_DEFAULT_API_URL)</string>
 	<key>SUEnableAutomaticChecks</key>

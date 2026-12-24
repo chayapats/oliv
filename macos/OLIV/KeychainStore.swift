@@ -1,11 +1,9 @@
-// KeychainStore — the secure home for opt-in Groq and OLIV API keys.
+// KeychainStore — the secure home for the key of an OLIV server.
 //
-// The cloud fallback tier is strictly opt-in (audio leaves the Mac only when
-// the user turns it on AND provides a key), so the key is a genuine secret: it
-// belongs in the macOS Keychain, NOT in UserDefaults / oliv.toml alongside the
-// non-secret knobs. This is a deliberately tiny generic-password wrapper over the
-// Security framework (no third-party Swift deps — the project rule), stored under
-// service "com.oliv.app", with a separate account for each provider.
+// The key is a genuine secret, so it belongs in the macOS Keychain, NOT in
+// UserDefaults alongside the other settings. This is a deliberately tiny
+// generic-password wrapper over the Security framework, stored under service
+// "com.oliv.app".
 //
 // Testability: everything goes through the `KeychainStoring` protocol so the
 // settings store / tests inject `InMemoryKeychain` and never touch the real login
@@ -22,19 +20,12 @@ protocol KeychainStoring {
     func set(_ value: String?, forAccount account: String)
 }
 
-extension KeychainStoring {
-    /// Convenience for the Groq sidecar's key.
-    func groqAPIKey() -> String? { string(forAccount: KeychainStore.groqAccount) }
-    func setGroqAPIKey(_ value: String?) { set(value, forAccount: KeychainStore.groqAccount) }
-}
-
 /// Real backend: generic-password items in the login keychain under a fixed
 /// service. Reads that miss return nil; writes are idempotent (add-or-update);
 /// setting nil/empty deletes. Never throws — a keychain hiccup degrades to "no
 /// key" rather than crashing the app (failure philosophy: never crash).
 final class KeychainStore: KeychainStoring {
     static let service = "com.oliv.app"
-    static let groqAccount = "groq-api-key"
     static let olivAPIAccount = "oliv-api-key"
 
     static let shared = KeychainStore()

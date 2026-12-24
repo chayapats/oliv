@@ -1,100 +1,48 @@
-// The menu shown when the user clicks the menu-bar icon.
+// The menu under the menu-bar icon: the state and the key, and the few things
+// used every day. Everything else is in the window.
 
 import SwiftUI
 
 struct MenuContentView: View {
-    @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var coordinator: AppDelegate
-    @EnvironmentObject private var settings: OLIVSettings
-    @Environment(\.openSettings) private var openSettings
+    @ObservedObject var appState: AppState
+    @ObservedObject var settings: OLIVSettings
+    @ObservedObject var permissions: PermissionsModel
+    @ObservedObject var store: ModelStore
+    @ObservedObject var coordinator: AppDelegate
+
+    private var state: HomeState {
+        .current(appState: appState, settings: settings, permissions: permissions, store: store)
+    }
 
     var body: some View {
-        // Status line: reflects DictationStatus live (the icon shows it too,
-        // but the text names it for clarity).
-        Text("OLIV — \(appState.status.label)")
-        let execution = DictationExecution(engineID: appState.activeEngineID ?? settings.engineID)
-        Label("Engine: \(execution.label)", systemImage: execution.systemImage)
-        if let stats = appState.lastDictation {
-            Text(stats.menuLine)
-                .font(.caption).foregroundStyle(.secondary)
+        Text(verbatim: Self.statusLine(appState.status, state, key: settings.hotkeyChord))
+        Divider()
+
+        KeptRecordingsMenuItems()
+        Button("Open OLIV") { coordinator.showMainWindow() }
+        Button("Copy last text") {
+            if let entry = appState.transcripts.entries.first { coordinator.copyTranscript(entry) }
         }
-
-        Toggle("Enable dictation", isOn: $appState.dictationEnabled)
-
-        // Recent transcripts (0.1.5): grab back what just pasted (or vanished
-        // into the wrong window). Hidden while empty — which also covers the
-        // toggle being off, since recording is gated on it and flipping it off
-        // clears retained entries (and publishes via appState, so this view
-        // re-renders; a settings check here would NOT be reactive). Click =
-        // copy + HUD notice, never a synthesized paste (locked decision).
-        if !appState.transcripts.entries.isEmpty {
-            Menu("Recent…") {
-                ForEach(appState.transcripts.entries) { entry in
-                    Button(entry.preview) {
-                        coordinator.copyTranscript(entry)
-                    }
-                }
-                // A wrong result → a public GitHub issue the user reviews first
-                // (#21). Its own submenu keeps a plain click on an entry = copy.
-                Divider()
-                Menu("Report a Wrong Result") {
-                    ForEach(appState.transcripts.entries) { entry in
-                        Button(entry.preview) {
-                            coordinator.reportTranscript(entry)
-                        }
-                    }
-                }
-            }
+        .disabled(appState.transcripts.entries.isEmpty)
+        Button(appState.dictationEnabled ? "Pause listening" : "Start listening") {
+            appState.dictationEnabled.toggle()
         }
 
         Divider()
+        Button("Check for Updates…") { coordinator.checkForUpdates() }
+            .disabled(!coordinator.canCheckForUpdates)
+        Button("Quit OLIV") { NSApplication.shared.terminate(nil) }
+            .keyboardShortcut("q", modifiers: .command)
+    }
 
-        // Onboarding entry point (W3-T4). Names the action when setup is
-        // incomplete so the badge on the icon has a matching call to action.
-        Button(coordinator.needsAttention ? "Setup… (action needed)" : "Setup…") {
-            coordinator.showOnboarding()
+    /// "Ready · hold Right ⌥", "Listening", "The download is paused".
+    static func statusLine(_ status: DictationStatus, _ state: HomeState, key: HotkeyChord?) -> String {
+        switch status {
+        case .recording: return DictationMode.dictate.listeningLabel
+        case .processing: return status.label
+        case .idle:
+            guard state == .ready, let key else { return state.title }
+            return String(localized: "Ready · hold \(key.shortLabel)", comment: "First line of the menu; %@ is the key to hold, such as Right ⌥")
         }
-
-        // Sparkle auto-update (W5-T1). Automatic background checks run on their
-        // own (SUEnableAutomaticChecks); this is the on-demand path. Sparkle
-        // guards re-entrancy internally, so an always-enabled item is safe — a
-        // second click while a check is live just refocuses the existing one.
-        Button("Check for Updates…") {
-            coordinator.updaterController.updater.checkForUpdates()
-        }
-
-        // A plain SettingsLink only OPENS the window — it never activates the
-        // app, and an accessory (LSUIElement) app is usually NOT active when a
-        // menu item fires, so the Settings window materialized BEHIND the
-        // frontmost app. Activate first — the same treatment
-        // OnboardingWindowController.show() gives the Setup window.
-        Button("Settings…") {
-            NSApplication.shared.activate(ignoringOtherApps: true)
-            openSettings()
-        }
-        .keyboardShortcut(",", modifiers: .command)
-
-        // Auto-learn suggestions wait for approval; surface them here so they
-        // are not buried at the bottom of Settings.
-        if !settings.autoLearnCandidates.isEmpty {
-            Button("Review Dictionary Suggestions (\(settings.autoLearnCandidates.count))…") {
-                appState.requestedSettingsPage = .dictionary
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                openSettings()
-            }
-        }
-
-        Divider()
-
-        // One-click support report (0.1.5): version/engine/grants/models to the
-        // clipboard, confirmed via the HUD — replaces the screenshot volley.
-        Button("Copy Diagnostics") {
-            coordinator.copyDiagnostics()
-        }
-
-        Button("Quit OLIV") {
-            NSApplication.shared.terminate(nil)
-        }
-        .keyboardShortcut("q", modifiers: .command)
     }
 }

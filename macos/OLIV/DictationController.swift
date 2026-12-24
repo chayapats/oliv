@@ -27,6 +27,9 @@ final class DictationController {
     private let audio: AudioCapture
     private let captureWorker: CaptureWorker
     private var captureRequest: CaptureStartRequest?
+    /// Request currently draining its post-release tail in `captureWorker.stop`;
+    /// kept so `stop(immediate:)` cancels it immediately without waiting.
+    private var stoppingRequest: CaptureStartRequest?
     private var processingTask: Task<Void, Never>?
     private let injector: TextInjector
     private var hotkey: HotkeyMonitor?
@@ -61,6 +64,13 @@ final class DictationController {
     /// STT engine id handed to the sidecar (its DEFAULT_ENGINE).
     var sttEngine: String = SidecarClient.defaultEngine
     var olivAPIConfiguration: OLIVAPIConfiguration?
+    var server: ServerLink = .shared
+    /// What could not become text yet, for `retryKept()`.
+    var kept: KeptRecordings = .shared
+    /// The whole model is on this Mac.
+    var thisMacReady: () -> Bool = { MainActor.assumeIsolated { ModelStore.shared.isReady } }
+    /// Test seam: what the pill told the user.
+    var noticeObserver: ((String) -> Void)?
     private var recordingEngine: String?
 
     /// Cleanup global on/off (menu/Settings default on). The Wave-2 per-app
@@ -71,6 +81,10 @@ final class DictationController {
     /// W4-T1 Feature B: strip filler words before cleanup (Settings default ON).
     /// Sent per-dictate.
     var removeFillers: Bool = true
+
+    /// Smart mode (`OLIVSettings.smartMode`, default OFF, no Settings control
+    /// yet): local dictations with cleanup lose what the speaker took back.
+    var smartMode: Bool = false
 
     /// B4 formatting-command toggle (default OFF), live-applied from Settings.
     var formatCommands: Bool = false
@@ -120,7 +134,7 @@ final class DictationController {
     var transformer: TextTransforming?
     var selectionReader = SelectionReader()
     /// Voice editing runs on the on-device cleanup model, whatever the engine.
-    var cleanupModelReady: () -> Bool = { ModelState.diskInfo(RequiredModels.cleanup).present }
+    var cleanupModelReady: () -> Bool = { X1Profile.folders.hasPolisher(.x1) }
     private var commandHotkey: HotkeyMonitor?
     private var translateHotkey: HotkeyMonitor?
     /// What the press being recorded does, frozen at press.
@@ -146,6 +160,11 @@ final class DictationController {
     /// purely by the status transitions below, so the pill mirrors the state
     /// machine exactly and never lingers.
     var hud: RecordingHUDController?
+
+    /// Asked at each press: a notice when dictation can't work yet (no model, no
+    /// microphone), so the user learns it before speaking and not after. nil,
+    /// or no hook, lets the press through.
+    var pressBlocked: (() -> HUDNotice?)?
 
     /// "Show recording indicator" (Settings › General, default ON). When off the
     /// HUD is never shown; live-applied via the coordinator.
@@ -194,6 +213,7 @@ final class DictationController {
     }
 
     private var didWarmSidecar = false
+    private var quitObserver: NSObjectProtocol?
 
     /// Bumped on every press so a `awaitDeviceLive` poll from an earlier press
     /// can't drive a later recording's HUD. See awaitDeviceLive(generation:).
@@ -221,6 +241,21 @@ final class DictationController {
         }
     }
 
+    /// The model is on this Mac and nothing says that it can't start. Wired by
+    /// the coordinator.
+    var modelCanLoad: () -> Bool = { true }
+    /// Called when a press was turned away by `pressBlocked`: try once more what
+    /// may work now. Wired by the coordinator.
+    var retrySetup: () -> Void = {}
+
+    /// The model was taken off this Mac: give back its memory, and load it
+    /// again if it returns (the next `start()`).
+    func modelRemoved() {
+        didWarmSidecar = false
+        guard let sidecar else { return }
+        DispatchQueue.global(qos: .utility).async { sidecar.close() }
+    }
+
     /// Install the push-to-talk tap. Idempotent. If the tap can't be created
     /// (Input Monitoring not granted), we log and stay dormant — the app keeps
     /// running so onboarding can prompt for the grant later. Never throws to
@@ -229,6 +264,7 @@ final class DictationController {
         installHotkey()
         installUndoHotkey()
         warmSidecarIfNeeded()
+        kept.onRetry = { [weak self] in self?.retryKept() }
     }
 
     /// Build + start the tap on the current `hotkeyChords`. Idempotent (no-op if
@@ -255,7 +291,7 @@ final class DictationController {
             try startTap(monitor)
             hotkey = monitor
         } catch {
-            NSLog("OLIV DictationController: hotkey monitor could not start (\(error)) — "
+            NSLog("%@", "OLIV DictationController: hotkey monitor could not start (\(error)) — "
                 + "push-to-talk disabled until Input Monitoring is granted")
         }
         installVoiceEditHotkeys()
@@ -290,7 +326,7 @@ final class DictationController {
                 try startTap(monitor)
                 if shortcut == .command { commandHotkey = monitor } else { translateHotkey = monitor }
             } catch {
-                NSLog("OLIV DictationController: \(shortcut) hotkey could not start (\(error))")
+                NSLog("%@", "OLIV DictationController: \(shortcut) hotkey could not start (\(error))")
             }
         }
     }
@@ -354,7 +390,7 @@ final class DictationController {
         guard undoHotkey == nil else { return }
         guard let chord = undoHotkeyChord else { return }
         if hotkeyChords.contains(chord) {
-            NSLog("OLIV DictationController: undo hotkey \(chord.displayName) "
+            NSLog("%@", "OLIV DictationController: undo hotkey \(chord.displayName) "
                 + "matches a push-to-talk binding — undo disabled until rebound")
             return
         }
@@ -374,7 +410,7 @@ final class DictationController {
             try startTap(monitor)
             undoHotkey = monitor
         } catch {
-            NSLog("OLIV DictationController: undo hotkey could not start (\(error))")
+            NSLog("%@", "OLIV DictationController: undo hotkey could not start (\(error))")
         }
     }
 
@@ -385,7 +421,7 @@ final class DictationController {
         // Never interrupt an in-flight utterance — the user is mid-dictate.
         guard appState.status == .idle else { return }
         guard let text = lastPastedText, !text.isEmpty else {
-            hud?.notice(String(localized: "Nothing to undo"), systemImage: "arrow.uturn.backward")
+            hud?.notice(String(localized: "Nothing to take back"), systemImage: "arrow.uturn.backward")
             return
         }
         let result = injector.undo()
@@ -395,9 +431,9 @@ final class DictationController {
             // gates on the toggle + history; approval is still required).
             lastUndoneForLearn = (text, Date())
             lastPastedText = nil
-            hud?.notice(String(localized: "Undid last dictation"), systemImage: "arrow.uturn.backward")
+            hud?.notice(String(localized: "Took back the last text"), systemImage: "arrow.uturn.backward")
         } else {
-            hud?.notice(String(localized: "Couldn’t undo — press ⌘Z"), systemImage: "exclamationmark.triangle.fill")
+            hud?.notice(String(localized: "Couldn’t take it back. Press ⌘Z"), systemImage: "exclamationmark.triangle.fill")
         }
     }
 
@@ -447,62 +483,12 @@ final class DictationController {
         return !verbatimApps.contains(bid)
     }
 
-    /// D3 gate for the Thai-format post-pass: the flag is meaningful ONLY when
-    /// cleanup is EFFECTIVE for this dictate. verbatim / cleanup-off dictation must
-    /// never send `thai_format` — the sidecar would otherwise reformat numbers /
-    /// reduplication in a transcript the user asked to keep byte-for-byte. Factored
-    /// out (from the release closure) so the gate is unit-testable and can't be
-    /// silently dropped: see CloudFallbackRetryTests.testThaiFormat*.
-    nonisolated static func effectiveThaiFormat(setting: Bool, cleanup: Bool) -> Bool {
-        return setting && cleanup
-    }
-
-    /// Cloud→local fallback (W3-T4): run one dictate and, if it was on the opt-in
-    /// Groq CLOUD engine and failed (a comms SidecarError OR an ok:false STT
-    /// failure — both surface as a throw from `dictate`), retry ONCE on the local
-    /// default engine before giving up. A local engine's failure is NOT retried
-    /// (it has no cheaper fallback). Returns the successful result, or nil when
-    /// the utterance is ultimately dropped.
-    ///
-    /// `dictate` is injected (the transcribe closure), so this is exercised
-    /// hermetically with a fake — no real sidecar. `nonisolated` + pure over its
-    /// arguments (its only side effect is `log`).
-    nonisolated static func dictateWithFallback(
-        engine: String,
-        cleanup: Bool,
-        localEngine: String = SidecarClient.defaultEngine,
-        dictate: (_ engine: String, _ cleanup: Bool) throws -> DictationResult,
-        log: (String) -> Void = { NSLog("%@", $0) }
-    ) -> DictationResult? {
-        do {
-            var result = try dictate(engine, cleanup)
-            result.engineID = engine
-            return result
-        } catch {
-            // Only the cloud engine gets a second try on the local default; any
-            // other engine (or an already-local engine) is dropped as before.
-            guard engine == SidecarClient.cloudEngine, engine != localEngine else {
-                log("OLIV: sidecar dictate failed (\(error)) — utterance dropped, returning to idle")
-                return nil
-            }
-            log("OLIV: Groq cloud dictate failed (\(error)) — falling back to local \(localEngine), retrying once")
-            do {
-                var result = try dictate(localEngine, cleanup)
-                result.engineID = localEngine
-                return result
-            } catch {
-                log("OLIV: local fallback dictate also failed (\(error)) — utterance dropped, returning to idle")
-                return nil
-            }
-        }
-    }
-
-    /// Front-load the sidecar's models at app start, NON-BLOCKING: the warm can
-    /// take a couple of minutes (model load + first-run downloads), so it runs
-    /// on a background queue and the app stays responsive. A failed warm is
+    /// Front-load the sidecar's models at app start, or once they are
+    /// downloaded, NON-BLOCKING: loading takes seconds from a cold disk, so it
+    /// runs on a background queue and the app stays responsive. A failed warm is
     /// non-fatal — STT/cleanup just load lazily on the first dictate. Idempotent.
     private func warmSidecarIfNeeded() {
-        guard !Self.isRemote(sttEngine), let sidecar = sidecar, !didWarmSidecar else { return }
+        guard !Self.isRemote(sttEngine), let sidecar = sidecar, !didWarmSidecar, modelCanLoad() else { return }
         didWarmSidecar = true
         let engine = sttEngine
         let cleanup = cleanupEnabled
@@ -511,9 +497,12 @@ final class DictationController {
         // the whole model load, so it would freeze the main thread on quit ("not
         // responding"). terminateNow() SIGKILLs the child off-queue; it also
         // EOF-exits when our pipe closes, so we never orphan.
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
-        ) { _ in sidecar.terminateNow() }
+        // Once: the model may be loaded again.
+        if quitObserver == nil {
+            quitObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+            ) { _ in sidecar.terminateNow() }
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 // Option B: opt into the async Gemma warm. The sidecar loads STT
@@ -527,12 +516,12 @@ final class DictationController {
                 let warm = try sidecar.warm(engine: engine, cleanup: cleanup,
                                             backgroundCleanup: true)
                 if warm.cleanupWarming {
-                    NSLog("OLIV sidecar warmed: stt=\(warm.tSTTLoad)s, cleanup warming in background")
+                    NSLog("%@", "OLIV sidecar warmed: stt=\(warm.tSTTLoad)s, cleanup warming in background")
                 } else {
-                    NSLog("OLIV sidecar warmed: stt=\(warm.tSTTLoad)s cleanup=\(warm.tCleanupLoad)s")
+                    NSLog("%@", "OLIV sidecar warmed: stt=\(warm.tSTTLoad)s cleanup=\(warm.tCleanupLoad)s")
                 }
             } catch {
-                NSLog("OLIV sidecar warm failed (\(error)) — STT/cleanup will load "
+                NSLog("%@", "OLIV sidecar warm failed (\(error)) — STT/cleanup will load "
                     + "lazily on the first dictate")
             }
         }
@@ -550,12 +539,13 @@ final class DictationController {
         cleanupPrewarm?.finish()
         cleanupPrewarm = nil
         stopPreview()
+        let request = captureRequest ?? stoppingRequest
+        captureRequest = nil
+        stoppingRequest = nil
+        request?.cancel()
         processingTask?.cancel()
         processingTask = nil
         dropScreenCapture()
-        let request = captureRequest
-        captureRequest = nil
-        request?.cancel()
         hotkey?.stop()
         hotkey = nil
         undoHotkey?.stop()
@@ -591,11 +581,22 @@ final class DictationController {
             if appState.status == .processing, showHUD { hud?.flashBusy() }
             return
         }
+        // Say it before the user speaks, not after the words are lost.
+        if let notice = pressBlocked?() {
+            tell(notice)
+            retrySetup()
+            return
+        }
+        // With a server the model on this Mac is only needed to edit a text.
+        if shortcut == .command, !cleanupModelReady() {
+            let notice = VoiceEditRunner.needsModel
+            say(notice.text, notice.symbol, duration: 5)
+            return
+        }
 
         appState.status = .recording
         recordingEngine = sttEngine
         appState.activeEngineID = sttEngine
-        hud?.setEngine(sttEngine)
         recordingShortcut = shortcut
         recordingMode = switch shortcut {
         case .pushToTalk: VoiceEditPolicy.dictationMode(bundleID: frontmostBundleID(),
@@ -646,7 +647,7 @@ final class DictationController {
             // a hotkey that does nothing, says nothing, and logs somewhere the user
             // will never look is precisely the failure mode this whole area exists
             // to kill.
-            NSLog("OLIV DictationController: audio start failed (\(error)) — returning to idle")
+            NSLog("%@", "OLIV DictationController: audio start failed (\(error)) — returning to idle")
             appState.status = .idle
             captureRequest = nil
             dropScreenCapture()
@@ -655,8 +656,7 @@ final class DictationController {
             // Ungated by showHUD, like every other failure notice here: turning the
             // recording indicator off asks not to see a waveform, not to be kept in
             // the dark about a dictation that never happened.
-            hud?.notice(String(localized: "Couldn’t open the microphone — try again"),
-                        systemImage: "mic.slash.fill")
+            hud?.notice(.micFailed)
         }
     }
 
@@ -691,11 +691,11 @@ final class DictationController {
         guard let request = captureRequest else { return }
         // First: the final pass must not queue behind a preview.
         stopPreview()
-        request.cancel()
         captureRequest = nil
         let cleanupPrewarm = self.cleanupPrewarm
         self.cleanupPrewarm = nil
         if !request.didStart && !request.failedToStart {
+            request.cancel()
             cleanupPrewarm?.finish()
             // A quick tap cancels setup immediately. Cleanup remains serialized
             // behind the system call, but the UI can accept the next press now.
@@ -707,6 +707,7 @@ final class DictationController {
             hud?.hide()
             return
         }
+        stoppingRequest = request
         appState.status = .processing
         // Switch the SAME pill to the calm processing animation (no re-fade).
         if showHUD { hud?.show(phase: .processing) }
@@ -719,10 +720,13 @@ final class DictationController {
         let appState = self.appState
         // Freeze the engine at press, so changing settings during a hold cannot
         // route a 10-minute local recording into the 2-minute remote provider.
-        let engine = recordingEngine ?? self.sttEngine
+        // The other way round counts at once: This Mac means nothing is sent.
+        let pressed = recordingEngine ?? self.sttEngine
+        let engine = Self.isRemote(pressed) && !Self.isRemote(sttEngine) ? sttEngine : pressed
         recordingEngine = nil
-        let provider = Self.provider(engine: engine, sidecar: sidecar, apiConfiguration: olivAPIConfiguration)
-        let captureSeconds = Self.captureSeconds(for: engine)
+        let provider = Self.provider(engine: engine, sidecar: sidecar, apiConfiguration: olivAPIConfiguration,
+                                     requests: server.requests)
+        let captureSeconds = Self.captureSeconds(for: pressed)
         let screenCapture = self.screenCapture
         self.screenCapture = nil
         // Resolve cleanup ONCE, here at release (main actor), against the app the
@@ -747,7 +751,7 @@ final class DictationController {
             reader: selectionReader,
             recentPaste: lastPastedText,
             modelReady: cleanupModelReady(),
-            undoHint: undoHotkeyChord?.displayName,
+            undoHint: undoHotkeyChord?.shortLabel,
             // Frozen now, on release: the selection itself is read only after
             // the microphone closes, and must still be this one. Never in a
             // verbatim app or password manager, which Command mode refuses
@@ -755,12 +759,12 @@ final class DictationController {
             releaseFocus: commandReadable && !releaseSecure ? selectionReader.focusNow() : nil)
         pendingJob?.releaseSecure = releaseSecure
         let voiceJob = pendingJob
-        let options = Self.dictationOptions(
-            engine: engine, cleanup: cleanup, removeFillers: removeFillers,
-            entries: dictionaryEntries, legacySnippets: legacySnippets,
-            serverAppliesDictionary: dictionarySync?.serverAppliesDictionary == true,
-            // A spoken instruction is never a formatting command.
-            formatCommands: formatCommands && mode != .command, thaiFormat: thaiFormat)
+        let options = options(engine: engine, cleanup: cleanup, mode: mode)
+        // This Mac in the server's stead: only if the user turned it on.
+        let backup = Self.isRemote(engine) && server.thisMacHelps && thisMacReady()
+            ? sidecar.map { (provider: SidecarDictationProvider(client: $0, engine: X1Profile.turboID),
+                             options: self.options(engine: X1Profile.turboID, cleanup: cleanup, mode: mode)) }
+            : nil
 
         // Off-main worker: bounded stop → transcribe → paste. Any failure here
         // is swallowed + logged; we always return to idle so the app can't get
@@ -790,7 +794,8 @@ final class DictationController {
             var pastedText: String?
             // Kept with the history entry for "Report a Wrong Result…".
             var details: TranscriptLog.Details?
-            var failureNotice: String?
+            // Why the server (or this Mac) could not do it.
+            var problem: Error?
             var dictionaryRevision: Int?
             // Command mode reads the selection now, before transcribing, while
             // it is certainly still there; a refusal ends the utterance early.
@@ -808,13 +813,24 @@ final class DictationController {
                 // is the user's doing. Collapsing them into a silent no-op is
                 // exactly what made the Bluetooth dead-mic bug invisible.
                 outcome = deviceLive || captured.cancelledBeforeStart ? .nothingToDo : .micNotReady
-            } else if let provider = provider {
+            } else if provider != nil || engine == OLIVAPIClient.engineID {
                 do {
                     // Names on screen: only a walk that finished while the
                     // user spoke; otherwise this dictation goes without.
                     var options = options
                     options.screenText = screenCapture?.take() ?? []
-                    let result = try await provider.dictate(samples: samples, options: options)
+                    let result: DictationResult
+                    do {
+                        // The key can be cleared while the user speaks. Never
+                        // use an old one.
+                        guard let provider else { throw OLIVAPIError.notSetUp }
+                        result = try await provider.dictate(samples: samples, options: options)
+                    } catch {
+                        problem = error
+                        guard !Task.isCancelled else { return }
+                        guard let backup else { throw error }
+                        result = try await backup.provider.dictate(samples: samples, options: backup.options)
+                    }
                     guard !Task.isCancelled else { return }
                     dictionaryRevision = result.dictionaryRevision
                     if result.cleanupError != nil {
@@ -832,11 +848,8 @@ final class DictationController {
                                                    captureBackend: captured.stats?.backend.rawValue)
                         pastedText = text
                         details = TranscriptLog.Details(
-                            raw: result.raw, engineID: result.engineID ?? engine, cleanup: options.cleanup,
-                            llmRan: result.llmRan, gateReason: result.gateReason,
-                            guardrailFlag: result.guardrailFlag, cleanupFailed: result.cleanupError != nil,
-                            sttSeconds: result.tSTT, cleanupSeconds: result.tCleanup,
-                            audioSeconds: Double(samples.count) / AudioCapture.targetSampleRate)
+                            result, engine: engine, cleanup: options.cleanup,
+                            seconds: Double(samples.count) / AudioCapture.targetSampleRate)
                     }
                     if let job = voiceJob, !text.isEmpty {
                         // The transcript is an instruction (Command mode) or Thai
@@ -856,14 +869,9 @@ final class DictationController {
                         outcome = text.isEmpty ? .nothingToDo : DictationController.paste(text, with: injector)
                     }
                 } catch {
-                    failureNotice = (error as? OLIVAPIError)?.errorDescription
+                    problem = problem ?? error
                     outcome = .transcribeFailed
                 }
-            } else if engine == OLIVAPIClient.engineID {
-                // Opt-in/key can be cleared during recording. Never silently
-                // upload with an old key or switch this utterance to a sidecar.
-                failureNotice = String(localized: "OLIV API is disabled or incomplete — check Settings")
-                outcome = .transcribeFailed
             } else if let transcriber = transcriber {
                 // W3-T2 fallback seam (tests / no sidecar): nil is "no-op", not a
                 // user-facing failure.
@@ -886,7 +894,7 @@ final class DictationController {
             let frozenStats = stats
             let frozenPastedText = pastedText
             let frozenDetails = details
-            let frozenFailureNotice = failureNotice
+            let frozenProblem = problem
             let frozenRevision = dictionaryRevision
             let frozenVoiceNotice = voiceResult?.notice
             let controller = self
@@ -894,6 +902,12 @@ final class DictationController {
                 controller?.dictionarySync?.noteServerRevision(frozenRevision)
                 guard controller?.warmingGeneration == generation else { return }
                 controller?.processingTask = nil
+                controller?.stoppingRequest = nil
+                // Not text yet: the words are kept, whatever went wrong.
+                if outcome == .transcribeFailed, mode != .command {
+                    controller?.kept.keep(KeptRecording(samples: samples, mode: mode, cleanup: cleanup,
+                                                        staysOnThisMac: !Self.isRemote(engine)))
+                }
                 appState.status = .idle
                 appState.activeEngineID = nil
                 if let stats = frozenStats { appState.lastDictation = stats }
@@ -924,38 +938,151 @@ final class DictationController {
                 switch outcome {
                 case .pastedOK, .nothingToDo:
                     if capped {
-                        hud?.notice(String(localized: "Hit the \(Int(captureSeconds / 60))-minute recording limit — the end was cut off"),
-                                    systemImage: "exclamationmark.triangle.fill")
+                        controller?.tell(.cutOff(minutes: Int(captureSeconds / 60)))
                     } else if let voice = frozenVoiceNotice {
-                        hud?.notice(voice.text, systemImage: voice.symbol)
-                    } else if let actual = frozenStats?.engineID, actual != engine {
-                        hud?.notice(String(localized: "Used \(DictationExecution(engineID: actual).label) fallback"),
-                                    systemImage: "desktopcomputer")
+                        controller?.say(voice.text, voice.symbol)
+                    } else if let frozenProblem {
+                        controller?.say(String(localized: "\(Self.brief(frozenProblem)) This Mac did it instead."),
+                                        "desktopcomputer")
                     } else if let suggestion {
-                        hud?.notice(DictationController.suggestionNotice(suggestion), systemImage: "sparkles", duration: 5)
+                        controller?.say(DictationController.suggestionNotice(suggestion), "sparkles", duration: 5)
                     } else {
                         hud?.hide()   // quick fade on completion
                     }
                 case .micNotReady:
-                    hud?.notice(String(localized: "The mic wasn’t ready — try again"),
-                                systemImage: "mic.slash.fill")
+                    controller?.tell(.micNotReady)
                 case .transcribeFailed:
-                    hud?.notice(frozenFailureNotice ?? String(localized: "Couldn’t transcribe — try again"),
-                                systemImage: "exclamationmark.triangle.fill")
+                    // Something is missing on this Mac: that is what to act on.
+                    if let missing = controller?.pressBlocked?() {
+                        controller?.tell(missing)
+                        break
+                    }
+                    let brief = Self.brief(frozenProblem)
+                    controller?.tell(.notTranscribed(mode == .command
+                                                         ? String(localized: "\(brief) Your text is unchanged.")
+                                                         : String(localized: "\(brief) Kept: OLIV menu › Try Again")))
                 case .pasteNeedsManual:
-                    hud?.notice(frozenVoiceNotice?.text ?? String(localized: "Text is on the clipboard — press ⌘V"),
-                                systemImage: "doc.on.clipboard")
+                    if let voice = frozenVoiceNotice {
+                        controller?.say(voice.text, "doc.on.clipboard")
+                    } else {
+                        controller?.tell(.textCopied)
+                    }
                 }
             }
+        }
+    }
+
+    private func say(_ text: String, _ symbol: String, duration: TimeInterval = 2.4) {
+        noticeObserver?(text)
+        hud?.notice(text, systemImage: symbol, duration: duration)
+    }
+
+    /// A notice that asks for something.
+    private func tell(_ notice: HUDNotice) {
+        noticeObserver?(notice.text)
+        hud?.notice(notice)
+    }
+
+    /// What went wrong in a few words: a server's problem, or this Mac's.
+    nonisolated static func brief(_ problem: Error?) -> String {
+        (problem as? OLIVAPIError)?.brief ?? String(localized: "Couldn’t write it down.")
+    }
+
+    /// The options for `engine` with the settings as they are now.
+    private func options(engine: String, cleanup: Bool, mode: DictationMode) -> DictationOptions {
+        Self.dictationOptions(
+            engine: engine, cleanup: cleanup, removeFillers: removeFillers,
+            entries: dictionaryEntries, legacySnippets: legacySnippets,
+            serverAppliesDictionary: dictionarySync?.serverAppliesDictionary == true,
+            // A spoken instruction is never a formatting command.
+            formatCommands: formatCommands && mode != .command, thaiFormat: thaiFormat,
+            smart: smartMode && mode != .command)
+    }
+
+    // MARK: Trying again
+
+    /// Turn the kept recordings into text, oldest first, where dictation runs
+    /// now; what was spoken for this Mac stays on it. The text goes to the
+    /// clipboard and to Recent, never into a window: by now the cursor may be
+    /// anywhere. What fails again stays kept.
+    func retryKept() {
+        guard !kept.items.isEmpty else { return }
+        guard appState.status == .idle else {
+            if appState.status == .processing, showHUD { hud?.flashBusy() }
+            return
+        }
+        let jobs = kept.items.map { recording in
+            let engine = recording.staysOnThisMac ? X1Profile.turboID : sttEngine
+            return (recording: recording, engine: engine,
+                    provider: Self.provider(engine: engine, sidecar: sidecar, apiConfiguration: olivAPIConfiguration,
+                                            requests: server.requests),
+                    options: options(engine: engine, cleanup: recording.cleanup, mode: recording.mode))
+        }
+        let transformer = cleanupModelReady() ? (self.transformer ?? sidecar) : nil
+        warmingGeneration &+= 1
+        let generation = warmingGeneration
+        appState.status = .processing
+        appState.activeEngineID = jobs[0].engine
+        hud?.setMode(jobs[0].recording.mode)
+        if showHUD { hud?.show(phase: .processing) }
+        processingTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var done: [(id: UUID, text: String, details: TranscriptLog.Details)] = []
+            var problem: Error?
+            var failed: Set<String> = []
+            // What failed for one goes the same way for the next: only where
+            // it was not tried yet is there still a chance.
+            for job in jobs where !failed.contains(job.engine) {
+                do {
+                    guard let provider = job.provider else { throw OLIVAPIError.notSetUp }
+                    let result = try await provider.dictate(samples: job.recording.samples, options: job.options)
+                    var text = result.textToPaste
+                    if job.recording.mode == .translate, !text.isEmpty {
+                        text = VoiceEditRunner.translated(text, with: transformer)
+                    }
+                    done.append((job.recording.id, text, TranscriptLog.Details(
+                        result, engine: job.engine, cleanup: job.options.cleanup, seconds: job.recording.seconds)))
+                } catch {
+                    problem = error
+                    failed.insert(job.engine)
+                }
+                guard !Task.isCancelled else { return }
+            }
+            let (finished, failure) = (done, problem)
+            let controller = self
+            await MainActor.run {
+                guard controller?.warmingGeneration == generation else { return }
+                controller?.finishRetry(finished, failure)
+            }
+        }
+    }
+
+    private func finishRetry(_ done: [(id: UUID, text: String, details: TranscriptLog.Details)], _ problem: Error?) {
+        processingTask = nil
+        appState.status = .idle
+        appState.activeEngineID = nil
+        kept.remove(Set(done.map(\.id)))
+        let texts = done.filter { !$0.text.isEmpty }
+        if !texts.isEmpty {
+            injector.inject(texts.map(\.text).joined(separator: "\n"), mode: .clipboardOnly)
+            if historyEnabled { for item in texts { appState.recordTranscript(item.text, details: item.details) } }
+            say(kept.items.isEmpty ? HUDNotice.textCopied.text
+                    : String(localized: "Text is copied. \(kept.items.count) recordings are still waiting: OLIV menu › Try Again"),
+                "doc.on.clipboard", duration: 5)
+        } else if let problem {
+            say(String(localized: "\(Self.brief(problem)) Kept: OLIV menu › Try Again"),
+                "exclamationmark.triangle.fill", duration: 5)
+        } else {
+            say(String(localized: "OLIV heard no words in it"), "mic.badge.xmark")
         }
     }
 
     // MARK: Live preview (#26)
 
     private func startPreview() {
-        guard livePreview, showHUD, previewSession == nil, previewPacer.isEnabled else { return }
+        guard livePreview, showHUD, previewSession == nil else { return }
         let engine = recordingEngine ?? sttEngine
-        guard LivePreview.isEligible(engine: engine) else { return }
+        let pacer = previewPacer
+        guard LivePreview.isEligible(engine: engine), pacer.isEnabled else { return }
         let sidecar = self.sidecar
         let transcribe: (([Float], String, Int) throws -> LivePreviewResult)?
         if let previewTranscriber {
@@ -971,7 +1098,7 @@ final class DictationController {
         guard let transcribe else { return }
         let cancel: (Int) -> Void = previewCanceller ?? { sidecar?.cancelPreviews(through: $0) }
         let worker = captureWorker
-        let session = LivePreviewSession(pacer: previewPacer, hooks: .init(
+        let session = LivePreviewSession(pacer: pacer, hooks: .init(
             latestSamples: { worker.copyLatestSamples(into: &$0) },
             transcribe: { samples, seq in try transcribe(samples, engine, seq) },
             cancel: cancel,
@@ -1011,10 +1138,10 @@ final class DictationController {
         previewSession = nil
     }
 
-    /// "Dictionary suggestion: grafannah → Grafana · review it from the menu".
+    /// "Remember “grafannah” → “Grafana”? Answer in My words".
     nonisolated static func suggestionNotice(_ candidate: AutoLearnCandidate) -> String {
         let change = candidate.correction.map { "“\($0)” → “\(candidate.word)”" } ?? "“\(candidate.word)”"
-        return String(localized: "Dictionary suggestion: \(change) · review it in the OLIV menu")
+        return String(localized: "Remember \(change)? Answer in My words in OLIV", comment: "%@ is a word, or “heard” → “word”")
     }
 
     /// Engines that send audio to an OLIV server instead of the sidecar.
@@ -1027,9 +1154,10 @@ final class DictationController {
     }
 
     nonisolated static func provider(engine: String, sidecar: SidecarClient?,
-                                     apiConfiguration: OLIVAPIConfiguration?) -> DictationProviding? {
+                                     apiConfiguration: OLIVAPIConfiguration?,
+                                     requests: OLIVAPIRequestState = .shared) -> DictationProviding? {
         if engine == OLIVAPIClient.engineID {
-            return apiConfiguration.map { OLIVAPIClient(configuration: $0) }
+            return apiConfiguration.map { OLIVAPIClient(configuration: $0, state: requests) }
         }
         return sidecar.map { SidecarDictationProvider(client: $0, engine: engine) }
     }
@@ -1041,7 +1169,8 @@ final class DictationController {
     nonisolated static func dictationOptions(
         engine: String, cleanup: Bool, removeFillers: Bool,
         entries: [DictionaryEntry], legacySnippets: [String: String],
-        serverAppliesDictionary: Bool, formatCommands: Bool, thaiFormat: Bool
+        serverAppliesDictionary: Bool, formatCommands: Bool, thaiFormat: Bool,
+        smart: Bool = false
     ) -> DictationOptions {
         let remote = isRemote(engine)
         let deriveForServer = remote && !serverAppliesDictionary
@@ -1054,8 +1183,10 @@ final class DictationController {
             replacements: replacements,
             vocabulary: deriveForServer ? DictionaryEntry.vocabulary(from: entries) : [],
             formatCommands: formatCommands && !remote,
-            thaiFormat: effectiveThaiFormat(setting: thaiFormat, cleanup: cleanup),
-            dictionary: remote ? [] : entries)
+            // Text kept word for word keeps its numbers as they were said.
+            thaiFormat: thaiFormat && cleanup,
+            dictionary: remote ? [] : entries,
+            smart: smart && cleanup && !remote)
     }
 
     /// Paste `text` and classify the result for the end-of-utterance HUD notice
@@ -1069,6 +1200,15 @@ final class DictationController {
     }
 }
 
+private extension TranscriptLog.Details {
+    init(_ result: DictationResult, engine: String, cleanup: Bool, seconds: Double) {
+        self.init(raw: result.raw, engineID: result.engineID ?? engine, cleanup: cleanup,
+                  llmRan: result.llmRan, gateReason: result.gateReason,
+                  guardrailFlag: result.guardrailFlag, cleanupFailed: result.cleanupError != nil,
+                  sttSeconds: result.tSTT, cleanupSeconds: result.tCleanup, audioSeconds: seconds)
+    }
+}
+
 /// What the release worker ended up doing — drives the end-of-utterance HUD
 /// feedback (A1/A2). Success/empty hide the pill; the two failure cases show a
 /// brief notice so a dropped utterance or an un-synthesized paste is never silent.
@@ -1076,6 +1216,6 @@ enum ReleaseOutcome: Equatable {
     case pastedOK
     case nothingToDo               // no audio captured / empty transcript
     case micNotReady               // the input device never delivered a real frame
-    case transcribeFailed          // STT or comms failed → utterance dropped
+    case transcribeFailed          // STT or comms failed → recording kept
     case pasteNeedsManual          // text left on the clipboard; user must ⌘V
 }

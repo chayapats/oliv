@@ -8,11 +8,12 @@
 //   • Translation: speak Thai with the secondary push-to-talk shortcut (or in
 //     an app set to translate) and OLIV pastes English.
 //
-// Both run the sidecar's `transform` command on this Mac (Gemma E2B), also
-// with the OLIV API engine selected: the server has no transform endpoint
-// yet, so the instruction or dictation is transcribed by the server and the
-// rewrite happens locally. The Rust core refuses suspicious rewrites; a
-// refused or failed transform never touches the user's text.
+// Both run the sidecar's `transform` command on this Mac, also when dictation
+// runs on a server: the server transcribes the instruction or the dictation
+// and the rewrite happens here, so the selected text never leaves the Mac.
+// Without the model Command mode says so at the press, before anyone speaks.
+// The Rust core refuses suspicious rewrites; a refused or failed transform
+// never touches the user's text.
 //
 // Everything here is pure or injectable, so the release worker's decisions
 // are unit-tested without models, Accessibility or real key events.
@@ -24,27 +25,9 @@ import Foundation
 enum DictationMode: String, Equatable {
     case dictate, translate, command
 
-    /// Shown on the HUD pill instead of the engine label, so a mode is never
-    /// a surprise. nil for plain dictation.
-    var hudLabel: String? {
-        switch self {
-        case .dictate: return nil
-        case .translate: return String(localized: "Thai → English", comment: "Recording pill badge while translation is on")
-        case .command: return String(localized: "Command mode")
-        }
-    }
-
-    var hudSymbol: String {
-        switch self {
-        case .dictate: return "waveform"
-        case .translate: return "globe"
-        case .command: return "wand.and.stars"
-        }
-    }
-
     var processingLabel: String {
         switch self {
-        case .dictate: return String(localized: "Transcribing…")
+        case .dictate: return String(localized: "Writing it down…")
         case .translate: return String(localized: "Translating…")
         case .command: return String(localized: "Editing…")
         }
@@ -228,6 +211,12 @@ struct VoiceEditResult: Equatable {
 }
 
 enum VoiceEditRunner {
+    /// The server hears the instruction, but the edit runs on this Mac.
+    static var needsModel: VoiceEditNotice {
+        VoiceEditNotice(text: String(localized: "Voice commands need OLIV X1 on this Mac. Get it in OLIV."),
+                        symbol: "arrow.down.circle")
+    }
+
     /// Command mode, run right after the key is released and BEFORE the
     /// instruction is transcribed: capture what to edit while the selection
     /// is certainly still there. A non-nil `refusal` ends the utterance.
@@ -239,9 +228,7 @@ enum VoiceEditRunner {
             return (nil, refused(.passwordManager))
         }
         if !job.modelReady {
-            return (nil, VoiceEditResult(outcome: .nothingToDo, notice: VoiceEditNotice(
-                text: String(localized: "Command mode needs the on-device cleanup model — download it in Settings"),
-                symbol: "arrow.down.circle")))
+            return (nil, VoiceEditResult(outcome: .nothingToDo, notice: needsModel))
         }
         switch job.reader.capture(recentPaste: job.recentPaste) {
         case .selected(let capture):
@@ -341,19 +328,19 @@ enum VoiceEditRunner {
                             pastedText: transcript, notice: notice, edit: edit(applied: false, flag: flag))
         }
         if job.block != nil {
-            return pasteOriginal(VoiceEditNotice(text: String(localized: "Translation is off in this app — pasted what you said"),
+            return pasteOriginal(VoiceEditNotice(text: String(localized: "This app gets your exact words, so nothing was translated"),
                                                  symbol: "globe"), flag: "blocked")
         }
         guard job.modelReady, let transformer = job.transformer else {
             return pasteOriginal(VoiceEditNotice(
-                text: String(localized: "Translation needs the on-device cleanup model — pasted what you said"),
+                text: String(localized: "Typing English needs OLIV X1 on this Mac. Typed what you said."),
                 symbol: "arrow.down.circle"), flag: "noModel")
         }
         let result: TransformResult
         do {
             result = try transformer.transform(mode: .translate, instruction: "", text: transcript)
         } catch {
-            return pasteOriginal(VoiceEditNotice(text: String(localized: "Couldn’t translate — pasted what you said"),
+            return pasteOriginal(VoiceEditNotice(text: String(localized: "Couldn’t translate this time, so OLIV typed what you said"),
                                                  symbol: "exclamationmark.triangle.fill"), flag: "llmError")
         }
         if result.applied {
@@ -362,8 +349,16 @@ enum VoiceEditRunner {
         }
         // Already English: nothing to translate, nothing to report.
         if result.flag == "noThai" { return pasteOriginal(nil, flag: result.flag) }
-        return pasteOriginal(VoiceEditNotice(text: String(localized: "Couldn’t translate that — pasted what you said"),
+        return pasteOriginal(VoiceEditNotice(text: String(localized: "OLIV wasn’t sure of the English, so it typed what you said"),
                                              symbol: "exclamationmark.triangle.fill"), flag: result.flag)
+    }
+
+    /// The English of `transcript`, or `transcript` itself when that is not to
+    /// be had: a recording tried again, which goes to the clipboard.
+    static func translated(_ transcript: String, with transformer: TextTransforming?) -> String {
+        guard let result = try? transformer?.transform(mode: .translate, instruction: "", text: transcript),
+              result.applied else { return transcript }
+        return result.text
     }
 
     /// Why an edit went to the clipboard instead of replacing the selection.
@@ -394,7 +389,7 @@ enum VoiceEditRunner {
             return VoiceEditNotice(text: String(localized: "That selection is too long — select up to \(maxSelection.formatted()) characters"),
                                    symbol: "text.badge.xmark")
         case "llmError", "invalidReply":
-            return VoiceEditNotice(text: String(localized: "Couldn’t reach the on-device model — your text is unchanged"),
+            return VoiceEditNotice(text: String(localized: "OLIV X1 didn’t answer — your text is unchanged"),
                                    symbol: "exclamationmark.triangle.fill")
         case "emptySelection":
             return VoiceEditNotice(text: String(localized: "Select some text first, then hold the Command mode shortcut"),

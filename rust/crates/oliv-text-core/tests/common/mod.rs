@@ -37,21 +37,60 @@ pub fn load(name: &str) -> Vec<Value> {
         .collect()
 }
 
+/// A deliberate difference from frozen cases: in the expected output of a
+/// case whose first argument is `.0`, `.1` reads `.2`. Each is listed in
+/// `oliv-text/UPSTREAM_KNOWN_DIFFS.md`.
+pub type Known = (&'static str, &'static str, &'static str);
+
+/// A replaced term keeps the punctuation after it attached; the reference
+/// spaced it off.
+pub const ATTACHED_PUNCTUATION: &[Known] = &[
+    (
+        "Grafana, คูเบอร์เนติส",
+        "Grafana , Kubernetes",
+        "Grafana, Kubernetes",
+    ),
+    (
+        "พอร์ต must survive adjacent to Kubernetes: ",
+        "Kubernetes :",
+        "Kubernetes:",
+    ),
+];
+
 /// Run `f` on every case; `Err(name)` stands for a raised exception.
 /// Panics with the first few mismatches unless every case matches.
 pub fn check(name: &str, f: impl Fn(&Value) -> Result<Value, String>) {
+    check_except(name, &[], f)
+}
+
+/// [`check`] with the `known` deliberate differences applied; each must
+/// change at least one case, so a stale entry fails too.
+pub fn check_except(name: &str, known: &[Known], f: impl Fn(&Value) -> Result<Value, String>) {
     let cases = load(name);
     let mut bad = Vec::new();
+    let mut used = vec![false; known.len()];
     for c in &cases {
         let got = f(c);
+        let mut want = c.get("out").cloned();
+        if let (Some(out), Some(arg)) = (&want, c["args"][0].as_str())
+            && let Some(i) = known.iter().position(|k| k.0 == arg)
+            && out.to_string().contains(known[i].1)
+        {
+            let text = out.to_string().replace(known[i].1, known[i].2);
+            want = Some(serde_json::from_str(&text).unwrap());
+            used[i] = true;
+        }
         let ok = match (&got, c.get("raises")) {
             (Err(e), Some(r)) => r.as_str() == Some(e.as_str()),
-            (Ok(v), None) => Some(v) == c.get("out"),
+            (Ok(v), None) => Some(v) == want.as_ref(),
             _ => false,
         };
         if !ok {
             bad.push((c, got));
         }
+    }
+    for (k, used) in known.iter().zip(used) {
+        assert!(used, "{name}: no case for the known difference {:?}", k.0);
     }
     if !bad.is_empty() {
         let mut msg = format!("{name}: {} of {} cases differ\n", bad.len(), cases.len());

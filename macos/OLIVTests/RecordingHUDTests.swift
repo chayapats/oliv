@@ -101,10 +101,35 @@ final class RecordingHUDTests: XCTestCase {
         try await wait("emptied", timeout: 15) { self.laidOutWaveform(of: hud) == nil }
     }
 
+    /// The same drawing in a window that is never shown.
+    func testWaveformLayersFollowTheLevels() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                      "Reduce Motion shows a level meter instead of the waveform")
+        let model = HUDModel()
+        model.phase = .recording
+        model.isShown = true
+        let host = NSHostingView(rootView: RecordingHUDView(model: model).environment(\.liveWaveform, true))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: HUDLayout.canvas), styleMask: .borderless,
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let wave = try XCTUnwrap(waveform(in: host), "views in the pill: \(viewNames(in: host))")
+        XCTAssertEqual(wave.bars.count, HUDModel.barCount)
+        let quiet = try XCTUnwrap(wave.bars.last).bounds.height
+        for _ in 0..<12 { model.push(level: 1) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(try XCTUnwrap(wave.bars.last).bounds.height, quiet + 10)
+        XCTAssertEqual(wave.bars.first?.bounds.height, quiet, "older bars have not moved yet")
+        XCTAssertFalse(window.isVisible)
+    }
+
     /// The layers have to round to pixels themselves, as SwiftUI's layout did
     /// for its bars: crisp edges, centred, never touching.
     func testWaveformBarsSitOnPixels() {
-        let size = CGSize(width: 188, height: 40)   // the compact pill's waveform
+        let size = CGSize(width: 88, height: 18)   // the pill's waveform
         let levels = (0..<HUDModel.barCount).map { Float($0) / Float(HUDModel.barCount - 1) }
         for scale in [1, 2] as [CGFloat] {
             let frames = WaveformGeometry.frames(levels: levels, in: size, scale: scale)
@@ -121,9 +146,9 @@ final class RecordingHUDTests: XCTestCase {
             XCTAssertEqual(frames[0].height, WaveformGeometry.minHeight, accuracy: 1 / scale, "silence")
             XCTAssertEqual(frames[levels.count - 1].height, size.height, accuracy: 1 / scale, "full level")
         }
-        // What SwiftUI drew on a 2x display: 8-pixel bars, 9 where the rounding falls.
+        // What SwiftUI draws on a 2x display: 6-pixel bars, 7 where the rounding falls.
         let widths = WaveformGeometry.frames(levels: levels, in: size, scale: 2).map { Int(($0.width * 2).rounded()) }
-        XCTAssertEqual(Set(widths), [8, 9])
+        XCTAssertEqual(Set(widths), [6, 7])
     }
 
     // MARK: Helpers

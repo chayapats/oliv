@@ -222,7 +222,7 @@ mod tests {
 
     fn identity(revision: Option<&str>, helper: &str) -> LlmIdentity {
         LlmIdentity {
-            model_repo: "mlx-community/gemma-4-e2b-it-4bit".into(),
+            model_repo: "oliv-x1/polisher".into(),
             model_revision: revision.map(str::to_owned),
             helper_sha256: helper.into(),
         }

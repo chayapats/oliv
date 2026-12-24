@@ -1,0 +1,110 @@
+OLIV X1
+Copyright (c) 2026 Chayapat Sriwattanachote
+
+The model files of OLIV X1 are released under the Creative Commons
+Attribution-ShareAlike 4.0 International licence (see LICENSE).
+
+They are changed versions of the models below, and were trained with the data
+below. Each keeps its own licence and notice. Naming a project here does not
+mean that it endorses OLIV X1.
+
+
+1. MODELS THAT OLIV X1 CHANGES
+------------------------------
+
+speech/
+  Whisper large-v3-turbo. Copyright (c) 2022 OpenAI. MIT License (text below).
+  https://huggingface.co/openai/whisper-large-v3-turbo
+
+  Typhoon Whisper Turbo, by the Typhoon team, SCB 10X. The model card says
+  "This model is released under the MIT License, inherited from OpenAI Whisper"
+  and also refers to the OpenTyphoon Terms and Conditions,
+  https://opentyphoon.ai/tac
+  https://huggingface.co/typhoon-ai/typhoon-whisper-turbo
+  Paper: https://arxiv.org/abs/2601.13044
+
+  Changes: trained further on the speech listed in part 3, averaged between
+  training runs, converted to MLX and reduced to 4 bits.
+
+polisher/ and hearing/
+  Gemma 4 E2B (google/gemma-4-E2B-it), by Google DeepMind. Apache License 2.0
+  (see LICENSE-APACHE-2.0).
+  https://huggingface.co/google/gemma-4-E2B-it
+
+  Changes: the weights in polisher/model.safetensors and
+  hearing/audio.safetensors were changed by further training. The polisher was
+  converted to MLX and reduced to 4 bits. The audio encoder was moved to a file
+  of its own, and the image encoder was left out.
+
+
+2. MODELS USED TO PREPARE TRAINING DATA (not included)
+------------------------------------------------------
+
+  Lomasub Open, by lomasub. Apache License 2.0.
+    https://huggingface.co/lomasub/lomasub-open
+  VoxCPM2, by OpenBMB. Apache License 2.0. Source of the synthetic speech.
+    https://huggingface.co/openbmb/VoxCPM2
+  Gemma 4 E4B and Gemma 4 26B A4B, by Google DeepMind. Apache License 2.0.
+    https://huggingface.co/google/gemma-4-E4B-it
+  Whisper large-v3-turbo, by OpenAI. MIT License. Used to check data.
+    https://huggingface.co/openai/whisper-large-v3-turbo
+
+
+3. TRAINING DATA (not included)
+-------------------------------
+
+  YODAS2 and YODAS v3 (espnet/yodas2, espnet/yodas3.1). CC BY 4.0. The videos
+    were published by their creators under CC BY 3.0.
+    Xinjian Li, Shinnosuke Takamichi, Takaaki Saeki, William Chen, Sayaka
+    Shiota, Shinji Watanabe: "YODAS: Youtube-Oriented Dataset for Audio and
+    Speech", ASRU 2023.
+    https://huggingface.co/datasets/espnet/yodas2
+    https://huggingface.co/datasets/espnet/yodas3.1
+
+  LibriSpeech, by Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev
+    Khudanpur. CC BY 4.0. https://www.openslr.org/12
+
+  Common Voice 27.0, Thai, by Mozilla and its volunteers. CC0 1.0.
+    https://commonvoice.mozilla.org
+
+  LOTUSDIS, by NECTEC. CC BY-SA 4.0. Transcripts only.
+    Tipaksorn et al., 2025. https://arxiv.org/abs/2509.18722
+    https://huggingface.co/datasets/nectec/LOTUSDIS
+
+  scb-mt-en-th-2020, by AIResearch.in.th, with funding from VISTEC and depa.
+    CC BY-SA 4.0. Thai sentences only. https://arxiv.org/abs/2007.03541
+    https://huggingface.co/datasets/airesearch/scb_mt_enth_2020
+
+  Gowajee Corpus 0.9.3, by Ekapol Chuangsuwanich and others, Chulalongkorn
+    University, 2020. Copyright (c) 2018. MIT License (text below).
+    https://github.com/ekapolc/gowajee_corpus
+
+  OPUS-100, English-Thai. About 1,300 sentence pairs. The publisher states no
+    licence. Zhang, Williams, Titov and Sennrich, 2020.
+    https://arxiv.org/abs/2004.11867
+    https://huggingface.co/datasets/Helsinki-NLP/opus-100
+
+
+4. MIT LICENSE
+--------------
+
+For Whisper: Copyright (c) 2022 OpenAI
+For the Gowajee Corpus: Copyright (c) 2018
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

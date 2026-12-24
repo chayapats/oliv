@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "id": "oliv-x1",
+  "label": "OLIV X1",
+  "version": "1.0",
+  "repo": "chayapats/oliv-x1",
+  "revision": "b1c3c1ab096ad9b7a448cb48d881952091b22881",
+  "files": [
+    {
+      "path": "speech/config.json",
+      "bytes": 331,
+      "sha256": "36d59bacd03d1987f7a0f6f7e261b49d5677e94a5aea0e50d2c54afef651d29f"
+    },
+    {
+      "path": "speech/weights.safetensors",
+      "bytes": 463463512,
+      "sha256": "aa60193b7cf35fa033780dd178f3565eeba095eca36bd5949b6e679afaae2564"
+    },
+    {
+      "path": "polisher/chat_template.jinja",
+      "bytes": 18569,
+      "sha256": "0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5"
+    },
+    {
+      "path": "polisher/config.json",
+      "bytes": 4723,
+      "sha256": "193f3f2c31e6708edd00cae62fb471e9f80ff465f1c8c36711b5c5f85187f1af"
+    },
+    {
+      "path": "polisher/generation_config.json",
+      "bytes": 204,
+      "sha256": "5807e85c6a58bb1a982dbcecfd3e41ad4b31a6758025224b8a67f7d8f2cd650c"
+    },
+    {
+      "path": "polisher/model.safetensors",
+      "bytes": 2893391798,
+      "sha256": "c12afefa4b0cd7697aa5730c8d1419f3ddf2390d734da943acd51fc380dfe5a4"
+    },
+    {
+      "path": "polisher/model.safetensors.index.json",
+      "bytes": 95576,
+      "sha256": "9a3545ba96920b2c2cc98fd0476ff1836663c3ccbee7b9b503f851be29048c74"
+    },
+    {
+      "path": "polisher/tokenizer.json",
+      "bytes": 32155733,
+      "sha256": "ab26b2add729e6f645bd869f228f14190a06615538f3be6f7786f33d13d78ad2"
+    },
+    {
+      "path": "polisher/tokenizer_config.json",
+      "bytes": 3759,
+      "sha256": "5d2fa655d650e1a8ae3e4245f1f746defa79241ee0c609c3a8a94104ad781870"
+    },
+    {
+      "path": "hearing/audio.safetensors",
+      "bytes": 614460352,
+      "sha256": "8f9bcdb14a18b0d616e196793fbe254b48fce8754799629a0529fb26ef166a56"
+    }
+  ]
+}

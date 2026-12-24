@@ -51,7 +51,7 @@ enum LivePreviewCostBench {
             FileHandle.standardError.write(Data("usage: --live-preview-bench --cost --manifest FILE --audio-root DIR\n".utf8))
             return 2
         }
-        let engine = value("--engine") ?? SidecarClient.defaultEngine
+        let engine = value("--engine") ?? OLIVSettings.Engine.turbo.id
         let windows = (value("--windows") ?? "1,2,3,4,6,8,12").split(separator: ",").compactMap { Double($0) }
         let configs = (value("--configs") ?? "30:0,0:1,4:1").split(separator: ",").compactMap { item -> Config? in
             let parts = item.split(separator: ":").compactMap { Double($0) }
@@ -72,7 +72,8 @@ enum LivePreviewCostBench {
             + "configs \(configs.map(\.label).joined(separator: " ")), windows \(windows) ===")
         print("  load averages at start: \(LivePreviewBench.loadAverages())")
 
-        let client = SidecarClient(command: launch.command, environment: launch.environment)
+        let client = SidecarClient(command: launch.command, environment: launch.environment,
+                                   modelEnvironment: X1Profile.folders.workerEnvironment(.x1))
         defer { client.close() }
         do {
             _ = try client.warm(engine: engine, cleanup: true)

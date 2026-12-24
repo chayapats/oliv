@@ -38,15 +38,4 @@ enum LaunchAtLogin {
             catch { if SMAppService.mainApp.status != .notRegistered { throw error } }
         }
     }
-
-    /// Human-readable one-liner for the current status (drives the Settings hint).
-    static func statusDescription() -> String {
-        switch SMAppService.mainApp.status {
-        case .enabled: return String(localized: "On")
-        case .notRegistered: return String(localized: "Off")
-        case .requiresApproval: return String(localized: "Needs approval in System Settings › Login Items")
-        case .notFound: return String(localized: "Unavailable (run the app from /Applications)")
-        @unknown default: return String(localized: "Unknown")
-        }
-    }
 }

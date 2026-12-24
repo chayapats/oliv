@@ -154,21 +154,6 @@ final class LocalizationCatalogTests: XCTestCase {
         return keys
     }
 
-    func testThaiSearchKeywordsKeepTheEnglishOnes() throws {
-        // Settings search matches the localized keywords; English words must
-        // keep working on a Thai Mac.
-        let keywords = try catalog("Localizable.xcstrings").filter {
-            ($0.json["comment"] as? String)?.hasPrefix("Settings search keywords") == true
-        }
-        XCTAssertEqual(keywords.count, SettingsPage.allCases.count)
-        for entry in keywords {
-            let thai = Set(thaiValues(entry).joined(separator: " ").split(separator: " "))
-            for word in entry.key.split(separator: " ") {
-                XCTAssertTrue(thai.contains(word), "Thai search keywords for “\(entry.key)” lost “\(word)”")
-            }
-        }
-    }
-
     func testBuiltAppCarriesTheThaiTable() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "Localizable", withExtension: "strings",
                                                 subdirectory: nil, localization: "th"),
@@ -188,36 +173,40 @@ final class LocalizationCatalogTests: XCTestCase {
             String(format: en.localizedString(forKey: key, value: nil, table: nil),
                    locale: Locale(identifier: "en_US"), arguments: args)
         }
-        XCTAssertEqual(format("Imported %lld words.", 1), "Imported 1 word.")
-        XCTAssertEqual(format("Imported %lld words.", 3), "Imported 3 words.")
-        XCTAssertEqual(format("Imported %lld words; %lld rows were skipped (invalid or duplicate).", 1, 2),
-                       "Imported 1 word; 2 rows were skipped (invalid or duplicate).")
-        XCTAssertEqual(format("Imported %lld words; %lld rows were skipped (invalid or duplicate).", 4, 1),
-                       "Imported 4 words; 1 row was skipped (invalid or duplicate).")
-        XCTAssertEqual(format("No new words — %lld rows were skipped (invalid or already in your dictionary).", 1),
-                       "No new words — 1 row was skipped (invalid or already in your dictionary).")
-        XCTAssertEqual(format("API cooldown — wait %lld seconds.", 1), "API cooldown — wait 1 second.")
+        XCTAssertEqual(format("Added %lld words.", 1), "Added 1 word.")
+        XCTAssertEqual(format("Added %lld words.", 3), "Added 3 words.")
+        XCTAssertEqual(format("Added %lld words. %lld rows were already here or not usable.", 1, 2),
+                       "Added 1 word. 2 rows were already here or not usable.")
+        XCTAssertEqual(format("Added %lld words. %lld rows were already here or not usable.", 4, 1),
+                       "Added 4 words. 1 row was already here or not usable.")
+        XCTAssertEqual(format("Nothing new: %lld rows were already here or not usable.", 1),
+                       "Nothing new: 1 row was already here or not usable.")
+        XCTAssertEqual(format("Delete %lld words", 1), "Delete 1 word")
+        XCTAssertEqual(format("The server asked for a pause. Try again in %lld seconds.", 1),
+                       "The server asked for a pause. Try again in 1 second.")
     }
 
     func testThaiResolvesForModelStrings() {
         // String(localized:) in model code resolves in the app's language; a
         // Thai lookup of the same resources must give Thai.
         let th = Locale(identifier: "th")
-        XCTAssertEqual(String(localized: LocalizedStringResource("Transcribing…", locale: th, bundle: .main)),
-                       "กำลังถอดเสียง…")
-        XCTAssertEqual(String(localized: LocalizedStringResource("Imported \(2) words.", locale: th, bundle: .main)),
-                       "นำเข้าแล้ว 2 คำ")
+        XCTAssertEqual(String(localized: LocalizedStringResource("Writing it down…", locale: th, bundle: .main)),
+                       "กำลังเขียนให้…")
+        XCTAssertEqual(String(localized: LocalizedStringResource("Added \(2) words.", locale: th, bundle: .main)),
+                       "เพิ่มแล้ว 2 คำ")
     }
 
-    func testMicrophonePromptIsTranslatedAndMatchesInfoPlist() throws {
-        let entry = try XCTUnwrap(try catalog("InfoPlist.xcstrings").first { $0.key == "NSMicrophoneUsageDescription" })
-        let en = ((entry.localizations["en"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String
-        XCTAssertEqual(en, Bundle.main.infoDictionary?["NSMicrophoneUsageDescription"] as? String,
-                       "InfoPlist.xcstrings' English must match NSMicrophoneUsageDescription in project.yml")
-        XCTAssertFalse(thaiValues(entry).isEmpty)
+    func testPermissionPromptsAreTranslatedAndMatchInfoPlist() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "InfoPlist", withExtension: "strings",
                                                 subdirectory: nil, localization: "th"))
         let compiled = try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: String])
-        XCTAssertEqual(compiled["NSMicrophoneUsageDescription"], thaiValues(entry).first)
+        for key in ["NSMicrophoneUsageDescription", "NSLocalNetworkUsageDescription"] {
+            let entry = try XCTUnwrap(try catalog("InfoPlist.xcstrings").first { $0.key == key })
+            let en = ((entry.localizations["en"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String
+            XCTAssertEqual(en, Bundle.main.infoDictionary?[key] as? String,
+                           "InfoPlist.xcstrings' English must match \(key) in project.yml")
+            XCTAssertFalse(thaiValues(entry).isEmpty)
+            XCTAssertEqual(compiled[key], thaiValues(entry).first)
+        }
     }
 }

@@ -1,96 +1,207 @@
 import AppKit
 import SwiftUI
 
-/// Shared surfaces keep every settings page consistent in both macOS appearances.
+/// The pieces every page of the OLIV window is made of: a quiet canvas, white
+/// boxes with thin lines, one green for what can be pressed.
 enum SettingsStyle {
-    static let accent = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(red: 0.66, green: 0.76, blue: 0.40, alpha: 1)
-            : NSColor(red: 0.32, green: 0.43, blue: 0.16, alpha: 1)
-    })
-    static let canvas = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(red: 0.105, green: 0.11, blue: 0.10, alpha: 1)
-            : NSColor(red: 0.965, green: 0.967, blue: 0.958, alpha: 1)
-    })
-    static let surface = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(red: 0.15, green: 0.155, blue: 0.145, alpha: 1)
-            : .white
-    })
-    static let border = Color.primary.opacity(0.08)
+    static let accent = adaptive(light: 0x526E29, dark: 0xA8C266)
+    static let canvas = adaptive(light: 0xF7F8F4, dark: 0x1B1C1A)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x262825)
+    /// Text that explains. Darker than `.secondary`, which is hard to read in Thai at this size.
+    static let dim = adaptive(light: 0x63685A, dark: 0xABB0A2)
+    static let border = adaptive(light: 0xE3E6DC, dark: 0x3A3D37)
+    /// Around a field the page is about.
+    static let fieldBorder = adaptive(light: 0xA9BD7C, dark: 0x66783F)
+    static let keyBorder = adaptive(light: 0xC9CDBF, dark: 0x50544B)
+    static let warning = adaptive(light: 0x9A5B12, dark: 0xF0B467)
+
+    static let boxCorner: CGFloat = 14
+    static let noteCorner: CGFloat = 11
+
+    private static func adaptive(light: Int, dark: Int) -> Color {
+        func color(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            color(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+        })
+    }
 }
 
+private struct TightPageKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// Large text in a small window: things that sit side by side go below each
+    /// other. Set by the window for its pages.
+    var tightPage: Bool {
+        get { self[TightPageKey.self] }
+        set { self[TightPageKey.self] = newValue }
+    }
+}
+
+/// A page's scrolling content, on the canvas.
 struct SettingsPane<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20, content: content)
-                .frame(maxWidth: 760, alignment: .leading)
+            VStack(alignment: .leading, spacing: 22, content: content)
+                .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(28)
+                .padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 28)
         }
+        .background(SettingsStyle.canvas)
+        .tint(SettingsStyle.accent)
+    }
+}
+
+/// Words on the left and what to press on the right, or below when they don't
+/// fit beside each other.
+struct SettingsSides<Words: View, Control: View>: View {
+    @ViewBuilder var words: () -> Words
+    @ViewBuilder var control: () -> Control
+    @Environment(\.textScale) private var scale
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 16) {
+                words().frame(minWidth: 150 * scale, idealWidth: 150 * scale, maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 16, content: control)
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                words()
+                HStack(spacing: 16, content: control)
+            }
+        }
+    }
+}
+
+extension View {
+    /// A menu of choices the system draws: it knows a few sizes, not every one.
+    func scaledMenu() -> some View { modifier(ScaledMenu()) }
+}
+
+private struct ScaledMenu: ViewModifier {
+    @Environment(\.textScale) private var scale
+
+    func body(content: Content) -> some View {
+        content.textSize(13).controlSize(scale >= 1.3 ? .large : .regular)
+    }
+}
+
+/// The olive, a page's name and what it is for, with room for one control on the right.
+struct SettingsPageHeader<Trailing: View>: View {
+    let title: LocalizedStringKey
+    let subtitle: LocalizedStringKey
+    let mascot: Mascot.Mood
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Mascot(mood: mascot, height: Mascot.small)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).textSize(21, .bold)
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitle).textSize(13).foregroundStyle(SettingsStyle.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            trailing()
+        }
+    }
+}
+
+extension SettingsPageHeader where Trailing == EmptyView {
+    init(title: LocalizedStringKey, subtitle: LocalizedStringKey, mascot: Mascot.Mood) {
+        self.init(title: title, subtitle: subtitle, mascot: mascot) { EmptyView() }
+    }
+}
+
+/// The white box: rows in it are separated by `Divider()`.
+struct SettingsBox<Content: View>: View {
+    var highlighted = false
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .background(SettingsStyle.surface, in: RoundedRectangle(cornerRadius: SettingsStyle.boxCorner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SettingsStyle.boxCorner, style: .continuous)
+                .strokeBorder(highlighted ? SettingsStyle.fieldBorder : SettingsStyle.border,
+                              lineWidth: highlighted ? 1.5 : 1))
     }
 }
 
 // Titles, details and badges take LocalizedStringKey so the literals every page
 // passes are extracted into Localizable.xcstrings and shown in the user's language.
+
+/// A named box.
 struct SettingsCard<Content: View>: View {
     let title: LocalizedStringKey
-    let icon: String
+    var icon: String? = nil
     var subtitle: LocalizedStringKey? = nil
     /// Draws attention (e.g. suggestions waiting for the user).
     var highlighted = false
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(SettingsStyle.accent)
-                    .frame(width: 36, height: 36)
-                    .background(SettingsStyle.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 15, weight: .semibold))
-                    if let subtitle {
-                        Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    if let icon {
+                        Image(systemName: icon).textSize(12, .semibold)
+                            .foregroundStyle(SettingsStyle.accent).accessibilityHidden(true)
                     }
+                    Text(title).textSize(13.5, .semibold)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if let subtitle {
+                    Text(subtitle).textSize(12.5).foregroundStyle(SettingsStyle.dim)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Divider().overlay(SettingsStyle.border)
-            VStack(alignment: .leading, spacing: 16, content: content)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 2)
+            SettingsBox(highlighted: highlighted, content: content)
         }
-        .padding(20)
-        .background(highlighted ? SettingsStyle.accent.opacity(0.06) : SettingsStyle.surface,
-                    in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16)
-            .strokeBorder(highlighted ? SettingsStyle.accent.opacity(0.55) : SettingsStyle.border,
-                          lineWidth: highlighted ? 1.5 : 1))
+    }
+}
+
+/// A row: what it is on the left, the control on the right.
+struct SettingsRow<Control: View>: View {
+    let title: LocalizedStringKey
+    var detail: LocalizedStringKey? = nil
+    @ViewBuilder var control: () -> Control
+
+    var body: some View {
+        SettingsSides {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).textSize(13.5)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail).textSize(12.5).foregroundStyle(SettingsStyle.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } control: { control() }
     }
 }
 
 struct SettingsToggle: View {
     let title: LocalizedStringKey
-    let detail: LocalizedStringKey
+    var detail: LocalizedStringKey? = nil
     @Binding var isOn: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 13, weight: .medium))
-                Text(detail).font(.system(size: 12)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        SettingsRow(title: title, detail: detail) {
             Toggle(title, isOn: $isOn)
                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
                 .accessibilityLabel(title)
-                .accessibilityHint(detail)
+                .accessibilityHint(detail.map { Text($0) } ?? Text(verbatim: ""))
         }
+        .opacity(isEnabled ? 1 : 0.55)
     }
 }
 
@@ -116,17 +227,18 @@ struct SettingsNotice: View {
         self.warning = warning
     }
 
+    private var tint: Color { warning ? SettingsStyle.warning : SettingsStyle.accent }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).font(.system(size: 14))
-                .foregroundStyle(warning ? Color.orange : SettingsStyle.accent)
-            text.font(.system(size: 12)).foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Image(systemName: icon).textSize(12.5, .medium).foregroundStyle(tint)
+                .accessibilityHidden(true)
+            text.textSize(12.5)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(13)
-        .background((warning ? Color.orange : SettingsStyle.accent).opacity(0.07),
-                    in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: SettingsStyle.noteCorner, style: .continuous))
     }
 }
 
@@ -135,69 +247,87 @@ struct SettingsBadge: View {
     var active = false
 
     var body: some View {
-        Text(text).font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(active ? SettingsStyle.accent : Color.secondary)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(active ? SettingsStyle.accent.opacity(0.10) : Color.primary.opacity(0.05),
+        Text(text).textSize(11, .semibold)
+            .foregroundStyle(active ? SettingsStyle.accent : SettingsStyle.dim)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(active ? SettingsStyle.accent.opacity(0.12) : Color.primary.opacity(0.06),
                         in: Capsule())
             .fixedSize()
     }
 }
 
-struct SettingsEmptyState: View {
-    let icon: String
+/// A line that opens to show more. The whole line can be pressed.
+struct SettingsDisclosure<Content: View>: View {
     let title: LocalizedStringKey
-    let detail: LocalizedStringKey
+    var subtitle: LocalizedStringKey? = nil
+    @Binding var isExpanded: Bool
+    @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 26, weight: .light))
-                .foregroundStyle(SettingsStyle.accent)
-                .frame(width: 60, height: 60)
-                .background(SettingsStyle.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
-            Text(title).font(.system(size: 14, weight: .medium))
-            Text(detail).font(.system(size: 12)).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center).frame(maxWidth: 350)
+        VStack(alignment: .leading, spacing: 18) {
+            Button { isExpanded.toggle() } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "chevron.right").textSize(11, .bold)
+                        .foregroundStyle(SettingsStyle.accent)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).textSize(13.5, .semibold)
+                        if let subtitle {
+                            Text(subtitle).textSize(12.5).foregroundStyle(SettingsStyle.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 2).padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? Text("Open") : Text("Closed"))
+            if isExpanded { content() }
         }
-        .padding(.vertical, 24).frame(maxWidth: .infinity)
     }
 }
 
-struct SettingsRemoveButton: View {
-    let item: String
-    var action: () -> Void
+/// The one thing to press in a box.
+struct SettingsPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
 
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "trash").foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
-        }
-        .buttonStyle(.borderless)
-        .help("Remove \(item)")
-        .accessibilityLabel("Remove \(item)")
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .textSize(13, .semibold).lineLimit(1).fixedSize()
+            .foregroundStyle(isEnabled ? .white : SettingsStyle.dim)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background(isEnabled ? WindowStyle.button : Color.primary.opacity(0.08),
+                        in: Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .contentShape(Capsule())
     }
 }
 
-extension OLIVSettings.Engine {
-    var settingsName: String {
-        switch id {
-        case Self.typhoon.id: return "Typhoon Whisper Turbo"
-        case Self.pathumma.id: return "Pathumma"
-        case Self.mlxLarge.id: return "Whisper large-v3"
-        case Self.groq.id: return "Groq"
-        case Self.olivAPI.id: return "OLIV API"
-        default: return displayName
-        }
-    }
+/// A word to press, for what a row can do.
+struct SettingsTextButtonStyle: ButtonStyle {
+    /// For a sentence to press, which may need two lines.
+    var wraps = false
+    @Environment(\.isEnabled) private var isEnabled
 
-    var settingsDetail: String {
-        switch id {
-        case Self.typhoon.id: return String(localized: "Built for Thai and English, including mixed-language speech.")
-        case Self.pathumma.id: return String(localized: "An alternative Thai model from earlier OLIV versions.")
-        case Self.mlxLarge.id: return String(localized: "For dictation that is mostly in English.")
-        case Self.groq.id: return String(localized: "Whisper large-v3 hosted by Groq, with local fallback.")
-        case Self.olivAPI.id: return String(localized: "Transcription and cleanup on your configured OLIV server.")
-        default: return displayName
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .textSize(12.5, .semibold).lineLimit(wraps ? nil : 1).multilineTextAlignment(.leading)
+            .fixedSize(horizontal: !wraps, vertical: true)
+            .foregroundStyle(isEnabled ? SettingsStyle.accent : SettingsStyle.dim)
+            .padding(.vertical, 4)
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .contentShape(Rectangle())
     }
+}
+
+extension ButtonStyle where Self == SettingsPrimaryButtonStyle {
+    static var settingsPrimary: SettingsPrimaryButtonStyle { .init() }
+}
+
+extension ButtonStyle where Self == SettingsTextButtonStyle {
+    static var settingsText: SettingsTextButtonStyle { .init() }
+    static func settingsText(wraps: Bool) -> SettingsTextButtonStyle { .init(wraps: wraps) }
 }

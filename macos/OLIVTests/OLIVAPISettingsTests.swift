@@ -18,19 +18,15 @@ final class OLIVAPISettingsTests: XCTestCase {
         XCTAssertEqual(settings.olivAPITimeout, 120)
         settings.olivAPIKey = "dummy-key"
         XCTAssertNil(settings.olivAPIConfiguration)
-        XCTAssertFalse(settings.availableEngines.contains(.olivAPI))
         settings.olivAPIEnabled = true
         // No built-in server: enabling with a key but no URL stays unavailable.
         XCTAssertNil(settings.olivAPIConfiguration)
         XCTAssertNotNil(settings.olivAPIConfigurationError)
-        XCTAssertFalse(settings.availableEngines.contains(.olivAPI))
         settings.olivAPIURL = "https://oliv.example.com"
         XCTAssertNotNil(settings.olivAPIConfiguration)
-        XCTAssertTrue(settings.availableEngines.contains(.olivAPI))
         settings.olivAPIURL = "http://public.example.test"
         XCTAssertNil(settings.olivAPIConfiguration)
         XCTAssertNotNil(settings.olivAPIConfigurationError)
-        XCTAssertFalse(settings.availableEngines.contains(.olivAPI))
     }
 
     func testDefaultURLComesOnlyFromTheBuildsInfoPlist() {
@@ -43,44 +39,21 @@ final class OLIVAPISettingsTests: XCTestCase {
             "https://oliv.example.com")
     }
 
-    func testAPIKeyUsesSeparateKeychainAccountAndSelectionPersists() {
+    func testAPIKeyUsesSeparateKeychainAccount() {
         let keychain = InMemoryKeychain()
         let settings = OLIVSettings(defaults: defaults, keychain: keychain)
-        settings.groqAPIKey = "groq-dummy"
+        keychain.set("groq-dummy", forAccount: "groq-api-key")   // left by OLIV 0.2
         settings.olivAPIURL = "https://oliv.example.com"
         settings.olivAPIKey = "oliv-dummy"
         settings.olivAPIEnabled = true
-        settings.engineID = OLIVSettings.Engine.olivAPI.id
         XCTAssertEqual(keychain.string(forAccount: KeychainStore.olivAPIAccount), "oliv-dummy")
-        XCTAssertEqual(keychain.groqAPIKey(), "groq-dummy")
+        XCTAssertEqual(keychain.string(forAccount: "groq-api-key"), "groq-dummy")
         XCTAssertFalse(defaults.dictionaryRepresentation().values.contains { ($0 as? String) == "oliv-dummy" })
         let reloaded = OLIVSettings(defaults: defaults, keychain: keychain)
-        XCTAssertEqual(reloaded.engineID, OLIVSettings.Engine.olivAPI.id)
         XCTAssertNotNil(reloaded.olivAPIConfiguration)
         reloaded.olivAPIEnabled = false
-        XCTAssertEqual(reloaded.engineID, SidecarClient.defaultEngine)
         XCTAssertNil(reloaded.olivAPIConfiguration)
-        XCTAssertEqual(keychain.groqAPIKey(), "groq-dummy")
-    }
-
-    func testClearingKeyRevertsAPIAndModelRequirementsFollowProvider() {
-        let settings = OLIVSettings(defaults: defaults, keychain: InMemoryKeychain())
-        settings.olivAPIURL = "https://oliv.example.com"
-        settings.olivAPIEnabled = true
-        settings.olivAPIKey = "dummy"
-        settings.engineID = OLIVSettings.Engine.olivAPI.id
-        XCTAssertTrue(settings.requiredModelRepos.isEmpty)
-        settings.olivAPIKey = ""
-        XCTAssertEqual(settings.engineID, SidecarClient.defaultEngine)
-        XCTAssertEqual(settings.requiredModelRepos, [RequiredModels.stt, RequiredModels.cleanup])
-        settings.cleanupEnabled = false
-        XCTAssertEqual(settings.requiredModelRepos, [RequiredModels.stt])
-        settings.groqCloudEnabled = true
-        settings.groqAPIKey = "groq-dummy"
-        settings.engineID = OLIVSettings.Engine.groq.id
-        XCTAssertTrue(settings.requiredModelRepos.isEmpty)
-        settings.cleanupEnabled = true
-        XCTAssertEqual(settings.requiredModelRepos, [RequiredModels.cleanup])
+        XCTAssertEqual(keychain.string(forAccount: "groq-api-key"), "groq-dummy")
     }
 
     func testRoutingAndRecordingLimitsDoNotLaunchSidecarForAPI() throws {

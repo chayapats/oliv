@@ -141,4 +141,128 @@ final class PreviewDecodeGuardTests: XCTestCase {
         // Only checked when a text token was just added.
         XCTAssertNil(PreviewDecodeGuard.repeatStart(tokens + [ts + 60], timestampBegin: ts, span: 10))
     }
+
+    func testFullTranscriptionUsesFullDecoderWindowAndCompactCrossChunkPrompt() {
+        // Chunk 1 with no initial prompt: all 448 - 3 = 445 positions available
+        // (previously capped artificially at 448 / 2 = 224, truncating ~20 s Thai).
+        XCTAssertEqual(WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 3), 445)
+        // Live previews still respect their tighter per-audio token cap.
+        XCTAssertEqual(WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 3, previewLimit: 80), 80)
+        XCTAssertEqual(WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 400, previewLimit: 80), 48)
+
+        // Chunk 2+: keep only the trailing 64 tokens from prior chunks so ~380
+        // positions remain available for decoding the next 30 s window.
+        let prior = Array(1...300)[...]
+        let keptSubsequent = WhisperDecodeBudget.promptTokens(
+            from: prior, maxTargetPositions: 448, basePrefixCount: 3, isInitialChunk: false)
+        XCTAssertEqual(Array(keptSubsequent), Array(237...300))
+        XCTAssertEqual(
+            WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 1 + keptSubsequent.count + 3),
+            380)
+
+        // Chunk 1 with a long initial prompt keeps its leading (starred) tokens.
+        let keptInitial = WhisperDecodeBudget.promptTokens(
+            from: prior, maxTargetPositions: 448, basePrefixCount: 3, isInitialChunk: true)
+        XCTAssertEqual(Array(keptInitial), Array(1...96))
+        XCTAssertEqual(
+            WhisperDecodeBudget.tokenLimit(maxTargetPositions: 448, prefixCount: 1 + keptInitial.count + 3),
+            348)
+    }
+
+    func testAnAnswerThatFillsTheDecoderHasRunOutOfPositions() {
+        // The model writes its end of text at the last of the 448 positions,
+        // after 444 tokens in a first window and 379 in a later one.
+        XCTAssertTrue(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 3, tokens: 444))
+        XCTAssertTrue(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 68, tokens: 379))
+        XCTAssertTrue(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 3, tokens: 445))
+        // One token fewer and the ending is the speaker's.
+        XCTAssertFalse(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 3, tokens: 443))
+        XCTAssertFalse(WhisperDecodeBudget.ranOut(maxTargetPositions: 448, prefixCount: 68, tokens: 378))
+    }
+
+    func testAWindowThatRanOutIsDecodedAgainShorterAndEndsInAPause() {
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(3000), 2000)
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(2000), 1333)
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(600), WhisperDecodeBudget.shortestSpan)
+        XCTAssertEqual(WhisperDecodeBudget.shorterSpan(WhisperDecodeBudget.shortestSpan), WhisperDecodeBudget.shortestSpan)
+
+        // Five seconds of speech with a 0.3 s pause from 3.0 s: the window ends inside it.
+        var levels = [Float](repeating: 1, count: 500)
+        for frame in 300..<330 { levels[frame] = 0 }
+        XCTAssertTrue((300..<330).contains(WhisperDecodeBudget.quietest(levels)))
+        // A dip shorter than a fifth of a second loses to a real pause.
+        for frame in 100..<105 { levels[frame] = -1 }
+        XCTAssertTrue((300..<330).contains(WhisperDecodeBudget.quietest(levels)))
+        // Too little audio to look for a pause in: all of it.
+        XCTAssertEqual(WhisperDecodeBudget.quietest([1, 1, 1]), 3)
+    }
+
+    func testTheLastWindowIsNotLeftTooShortToTranscribe() {
+        // What is left fits one window: all of it.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 2900, span: 3000), 2900)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3000, span: 3000), 3000)
+        // 30.36 s: a full window would leave 0.36 s, so this one stops by 25.36 s.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3036, span: 3000), 2536)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3499, span: 3000), 2999)
+        // 5 s or more would be left: a full window, as before.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 3500, span: 3000), 3000)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 9000, span: 3000), 3000)
+        // The same after windows were shortened.
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 2100, span: 2000), 1600)
+        XCTAssertEqual(WhisperDecodeBudget.mostFrames(left: 800, span: 500), 400)
+    }
 }
+
+/// The check that sends a Whisper window back for another decode pass.
+final class WhisperRepetitionTests: XCTestCase {
+    /// About 25 s of ordinary continuous Thai, nothing repeated.
+    private let thai = "วันนี้ขอสรุปงานของทีมให้ฟังสั้นๆ นะครับ เมื่อเช้าเราย้ายข้อมูลลูกค้าทั้งหมดไปไว้บนเครื่องใหม่เรียบร้อยแล้ว "
+        + "ระหว่างทางเจอปัญหาเล็กน้อยเรื่องสิทธิ์การเข้าถึงไฟล์ แต่แก้เสร็จก่อนเที่ยง ช่วงบ่ายฝ่ายออกแบบส่งหน้าจอชุดใหม่มาให้ดู "
+        + "ซึ่งโดยรวมอ่านง่ายขึ้นมาก เหลือแค่ปรับขนาดตัวอักษรบนมือถือให้ใหญ่ขึ้นอีกนิด พรุ่งนี้เราจะเริ่มทดสอบกับผู้ใช้จริงห้าคน "
+        + "แล้วเก็บความเห็นกลับมาคุยกันอีกครั้งตอนสิ้นสัปดาห์ ถ้าไม่มีอะไรติดขัดก็น่าจะเปิดให้ทุกคนใช้ได้ภายในต้นเดือนหน้าครับ"
+
+    private func utf8Ratio(_ text: String) throws -> Double {
+        let compressed = try (Data(text.utf8) as NSData).compressed(using: .zlib)
+        return Double(text.utf8.count) / Double(max(1, compressed.length))
+    }
+
+    func testCorrectLongThaiIsNotTakenForARepetitionLoop() throws {
+        XCTAssertGreaterThan(thai.unicodeScalars.count, 400)
+        // The reference's byte measure fails correct Thai of this length…
+        XCTAssertGreaterThan(try utf8Ratio(thai), WhisperRepetition.threshold)
+        // …one byte a character does not.
+        XCTAssertLessThan(try WhisperRepetition.compressionRatio(thai), 1.9)
+    }
+
+    func testARepeatedThaiPhraseIsStillCaught() throws {
+        let loop = String(repeating: "ขอบคุณที่รับชมครับ ", count: 20)
+        XCTAssertGreaterThan(try WhisperRepetition.compressionRatio(loop), 2 * WhisperRepetition.threshold)
+        // A sentence said over and over for a whole window.
+        let sentence = String(repeating: "เดี๋ยวผมส่งรายงานให้ภายในวันนี้นะครับ ", count: 9)
+        XCTAssertGreaterThan(try WhisperRepetition.compressionRatio(sentence), WhisperRepetition.threshold)
+    }
+
+    func testEnglishKeepsTheReferenceNumber() throws {
+        let english = "Please restart the staging server after lunch and watch the error rate for an hour, "
+            + "then write down what you saw and tell the team whether we can ship on Thursday."
+        XCTAssertEqual(WhisperRepetition.bytes(english), Array(english.utf8))
+        XCTAssertEqual(try WhisperRepetition.compressionRatio(english), try utf8Ratio(english))
+        let loop = String(repeating: "Thank you. ", count: 30)
+        XCTAssertGreaterThan(try WhisperRepetition.compressionRatio(loop), WhisperRepetition.threshold)
+    }
+
+    func testEachCharacterCostsOneByteAndMixedTextKeepsItsAscii() {
+        let mixed = "เช็ค log ใน Grafana"
+        let bytes = WhisperRepetition.bytes(mixed)
+        XCTAssertEqual(bytes.count, mixed.unicodeScalars.count)
+        XCTAssertEqual(bytes.filter { $0 < 128 }, Array(" log  Grafana".utf8))
+        // เ ช ็ ค, then ใ น: six different Thai characters, numbered as they appear.
+        XCTAssertEqual(bytes.filter { $0 >= 128 }, [128, 129, 130, 131, 132, 133])
+    }
+
+    func testAScriptWithTooManyCharactersKeepsUtf8() {
+        let many = String(String.UnicodeScalarView((0..<200).compactMap { Unicode.Scalar(0x4E00 + $0) }))
+        XCTAssertEqual(WhisperRepetition.bytes(many), Array(many.utf8))
+    }
+}
+

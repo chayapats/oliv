@@ -1,9 +1,5 @@
-// Shared observable app state: what the menu-bar icon and menu render.
-//
-// W3-T1 ships the state model + UI only; the transitions are driven by the
-// hotkey/audio/sidecar layers as they land (W3-T2/T3). Keeping the enum here
-// (rather than inside the hotkey layer) lets the UI compile and be smoke-run
-// before any OS-integration code exists.
+// Shared observable app state: what the menu-bar icon, the menu and the window
+// render. The transitions are driven by the hotkey, audio and sidecar layers.
 
 import Foundation
 
@@ -28,67 +24,37 @@ enum DictationStatus: Equatable {
         switch self {
         case .idle: return String(localized: "Idle")
         case .recording: return String(localized: "Recording…")
-        case .processing: return String(localized: "Transcribing…")
+        case .processing: return String(localized: "Writing it down…")
         }
     }
 }
 
-/// User-visible execution location; unknown engines never imply local privacy.
+/// Which engine answered, for the wrong-result report: a public GitHub issue
+/// that maintainers read, so it is English on every Mac. The interface never
+/// names an engine.
 enum DictationExecution: Equatable {
-    case onDevice(String), olivAPI, groq, unknown
+    case onDevice, olivAPI, unknown
 
     init(engineID: String) {
         switch engineID {
-        case "typhoon-turbo-mlx": self = .onDevice("Typhoon")
-        case "pathumma-mlx": self = .onDevice("Pathumma")
-        case "mlx-large-v3": self = .onDevice("Whisper")
+        case X1Profile.turboID: self = .onDevice
         case OLIVAPIClient.engineID: self = .olivAPI
-        case SidecarClient.cloudEngine: self = .groq
         default: self = .unknown
         }
     }
 
-    var label: String {
-        switch self {
-        case .onDevice(let name): return String(localized: "On-device · \(name)")
-        case .olivAPI: return String(localized: "Cloud · OLIV API")
-        case .groq: return String(localized: "Cloud · Groq")
-        case .unknown: return String(localized: "Unknown engine")
-        }
-    }
-
-    /// `label` in English, for the wrong-result report: a public GitHub issue
-    /// that maintainers read, the same from every Mac.
     var reportLabel: String {
         switch self {
-        case .onDevice(let name): return "On-device · \(name)"
-        case .olivAPI: return "Cloud · OLIV API"
-        case .groq: return "Cloud · Groq"
+        case .onDevice: return "On-device · OLIV X1"
+        case .olivAPI: return "Server · OLIV API"
         case .unknown: return "Unknown engine"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .onDevice: return "desktopcomputer"
-        case .olivAPI, .groq: return "cloud"
-        case .unknown: return "questionmark.circle"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .onDevice: return String(localized: "Audio stays on this Mac.")
-        case .olivAPI: return String(localized: "Audio is sent to OLIV API for transcription and cleanup.")
-        case .groq: return String(localized: "Audio is sent to Groq for transcription. Cleanup, when enabled, runs on this Mac.")
-        case .unknown: return String(localized: "Check the selected dictation engine.")
         }
     }
 }
 
-/// One successful dictate's headline numbers, shown as a secondary line in the
-/// menu ("how long did that take / how much text landed"). Set by the release
-/// worker on the provider path — the test-seam transcriber has no timings.
+/// One successful dictate's headline numbers, for the diagnostics report. Set by
+/// the release worker on the provider path — the test-seam transcriber has no
+/// timings.
 struct LastDictationStats: Equatable {
     let chars: Int
     let sttSeconds: Double
@@ -101,14 +67,6 @@ struct LastDictationStats: Equatable {
     /// diagnostics report (always English, like the rest of the report).
     var summary: String {
         String(format: "%.1fs · %d chars", sttSeconds + cleanupSeconds, chars)
-    }
-
-    /// The menu's secondary line, in the user's language: "Last: 1.4s · 38 chars".
-    var menuLine: String {
-        let seconds = (sttSeconds + cleanupSeconds).formatted(.number.precision(.fractionLength(1)))
-        guard let engineID else { return String(localized: "Last: \(seconds)s · \(chars) chars") }
-        let execution = DictationExecution(engineID: engineID).label
-        return String(localized: "Last: \(execution) · \(seconds)s · \(chars) chars")
     }
 }
 
@@ -123,21 +81,34 @@ final class AppState: ObservableObject {
     @Published var dictationEnabled: Bool = true
 
     /// Stats of the most recent successful dictate, or nil before the first
-    /// one. Menu-only, never persisted.
-    @Published var lastDictation: LastDictationStats?
+    /// one. Never persisted.
+    @Published var lastDictation: LastDictationStats? {
+        didSet { if lastDictation != nil { dictationCount += 1 } }
+    }
 
-    /// A page the Settings window should switch to (e.g. the menu's "Review
-    /// Dictionary Suggestions…"); SettingsView consumes and clears it.
-    @Published var requestedSettingsPage: SettingsPage?
+    /// Dictations that gave text since launch, whether or not history keeps
+    /// them. The first run waits for one before "Start using".
+    @Published private(set) var dictationCount = 0
 
-    /// Recent transcripts for the menu's "Recent…" submenu (0.1.5). In-memory
-    /// only (see TranscriptLog); recording is gated by the history toggle at
-    /// the DictationController record point, and turning the toggle off clears
-    /// what's retained via `clearTranscripts()`.
+    /// The server did not answer the last time the window asked it.
+    @Published var serverUnreachable = false
+
+    /// A page the window should switch to; MainWindowView takes and clears it.
+    @Published var requestedPage: MainPage?
+
+    /// Recent texts for Home (0.1.5). In-memory only (see TranscriptLog);
+    /// recording is gated by the history toggle at the DictationController
+    /// record point, and turning the toggle off clears what's retained via
+    /// `clearTranscripts()`.
     @Published private(set) var transcripts = TranscriptLog()
 
-    func recordTranscript(_ text: String, details: TranscriptLog.Details? = nil) {
-        transcripts.add(text, details: details)
+    func recordTranscript(_ text: String, details: TranscriptLog.Details? = nil, date: Date = Date()) {
+        transcripts.add(text, details: details, date: date)
+    }
+
+    /// Home's "Fix a word": the corrected text takes the old one's place.
+    func replaceTranscript(_ id: UUID, with text: String) {
+        transcripts.replaceText(of: id, with: text)
     }
 
     func clearTranscripts() {

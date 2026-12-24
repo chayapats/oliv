@@ -27,7 +27,8 @@ struct DictationResult {
     var thaiFormatFired: Int = 0
     var noSpeech: Bool = false
     var sttRedecoded: Bool = false
-    /// Actual engine that returned this result, including Groq's local fallback.
+    /// The engine that returned this result: this Mac's, also when it stood in
+    /// for a server.
     var engineID: String? = nil
     /// OLIV API only: the server dictionary revision this dictation used, so
     /// `DictionarySync` can notice another device's edits. nil elsewhere.
@@ -51,34 +52,36 @@ struct DictationOptions {
     /// Names on screen: the focused window's text for THIS dictation, sent
     /// only to the local Rust worker (`screen_text`), never to a server.
     var screenText: [String] = []
+    /// Smart mode (local engines, with cleanup): after the cleanup, take out
+    /// what the speaker took back. Off unless `oliv.smartMode` is set.
+    var smart = false
 }
 
 protocol DictationProviding {
     func dictate(samples: [Float], options: DictationOptions) async throws -> DictationResult
 }
 
-/// Preserve the existing local/Groq pipeline and its cloud-to-local fallback.
+/// Dictation on this Mac.
 struct SidecarDictationProvider: DictationProviding {
     let client: SidecarClient
     let engine: String
 
     func dictate(samples: [Float], options: DictationOptions) async throws -> DictationResult {
-        guard let result = DictationController.dictateWithFallback(
-            engine: engine, cleanup: options.cleanup,
-            dictate: { engine, cleanup in
-                try client.dictate(samples: samples, engine: engine, cleanup: cleanup,
-                                   removeFillers: options.removeFillers,
-                                   replacements: options.replacements,
-                                   vocabulary: options.vocabulary,
-                                   formatCommands: options.formatCommands,
-                                   thaiFormat: options.thaiFormat,
-                                   dictionary: options.dictionary,
-                                   screenText: options.screenText)
-            }) else { throw DictationProviderError.localFailure }
-        return result
+        do {
+            var result = try client.dictate(samples: samples, engine: engine, cleanup: options.cleanup,
+                                            removeFillers: options.removeFillers,
+                                            replacements: options.replacements,
+                                            vocabulary: options.vocabulary,
+                                            formatCommands: options.formatCommands,
+                                            thaiFormat: options.thaiFormat,
+                                            dictionary: options.dictionary,
+                                            screenText: options.screenText,
+                                            smart: options.smart)
+            result.engineID = engine
+            return result
+        } catch {
+            NSLog("OLIV: dictation on this Mac failed (\(error))")
+            throw error
+        }
     }
-}
-
-enum DictationProviderError: Error {
-    case localFailure
 }

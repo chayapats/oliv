@@ -1,4 +1,4 @@
-// KeychainStore tests (W3-T4) — the secure home for the opt-in Groq API key.
+// KeychainStore tests — the secure home for a server's key.
 //
 // The round-trip is exercised through the InMemoryKeychain SEAM (the injectable
 // backend) so these are fully hermetic and never touch the real login keychain
@@ -14,20 +14,21 @@ final class KeychainStoreTests: XCTestCase {
     // The seam round-trips: set → get → overwrite → delete (nil) → empty deletes.
     func testInMemorySeamRoundTrip() {
         let kc = InMemoryKeychain()
-        XCTAssertNil(kc.groqAPIKey(), "absent key reads as nil")
+        let account = KeychainStore.olivAPIAccount
+        XCTAssertNil(kc.string(forAccount: account), "absent key reads as nil")
 
-        kc.setGroqAPIKey("gsk_live_abc123")
-        XCTAssertEqual(kc.groqAPIKey(), "gsk_live_abc123")
+        kc.set("key-abc123", forAccount: account)
+        XCTAssertEqual(kc.string(forAccount: account), "key-abc123")
 
-        kc.setGroqAPIKey("gsk_live_xyz789")   // overwrite
-        XCTAssertEqual(kc.groqAPIKey(), "gsk_live_xyz789")
+        kc.set("key-xyz789", forAccount: account)   // overwrite
+        XCTAssertEqual(kc.string(forAccount: account), "key-xyz789")
 
-        kc.setGroqAPIKey(nil)                  // delete
-        XCTAssertNil(kc.groqAPIKey())
+        kc.set(nil, forAccount: account)                  // delete
+        XCTAssertNil(kc.string(forAccount: account))
 
-        kc.setGroqAPIKey("something")
-        kc.setGroqAPIKey("")                   // empty == delete
-        XCTAssertNil(kc.groqAPIKey(), "empty string clears the secret")
+        kc.set("something", forAccount: account)
+        kc.set("", forAccount: account)                   // empty == delete
+        XCTAssertNil(kc.string(forAccount: account), "empty string clears the secret")
     }
 
     // Distinct accounts don't collide through the same store.

@@ -9,6 +9,7 @@ use crate::dictionary::{apply_canonical_casing, apply_dictionary};
 use crate::gate::gate;
 use crate::guardrail::{
     RESTRICTED_FLAG, THAI_KEPT_FLAG, guardrail, keep_thai_speech, protect_listed_terms,
+    reached_a_stop,
 };
 use crate::llm::{Llm, Prompt, Request};
 use crate::phonetic::{
@@ -42,6 +43,12 @@ pub struct CleanResult {
 
 /// Guardrail flag used when the LLM call itself failed.
 pub const LLM_ERROR_FLAG: &str = "llmError->dict";
+
+/// Guardrail flag used when the LLM hit its token limit before finishing the
+/// utterance (`stop_reason` / `finish_reason` != `"stop"` and no stop marker);
+/// `text` falls back to the deterministic result so the tail is never silently
+/// truncated.
+pub const UNFINISHED_FLAG: &str = "unfinished->dict";
 
 /// Guardrail flag used when the LLM rewrote a user-dictionary word (e.g.
 /// romanized a Thai name the user fixed); `text` is then the deterministic
@@ -154,12 +161,17 @@ pub fn clean_ex_screen(
     let (final_text, flag) = if !run_llm {
         (dict_text.clone(), "skipped".to_string())
     } else {
-        match llm.generate(&Request {
+        match llm.generate_checked(&Request {
             prompt,
             text: &dict_text,
             hints: &hints,
         }) {
-            Ok(g) => {
+            Ok(generation) if !generation.finished && !reached_a_stop(&generation.text) => {
+                llm_raw_gen = Some(generation.text);
+                (dict_text.clone(), UNFINISHED_FLAG.to_string())
+            }
+            Ok(generation) => {
+                let g = generation.text;
                 let (f, flag) = guardrail(&dict_text, &g);
                 llm_raw_gen = Some(g);
                 if !dict.lost_words(&dict_text, &f).is_empty() {

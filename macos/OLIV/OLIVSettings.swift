@@ -6,8 +6,8 @@
 //
 // Only the knobs the macOS app actually drives live here — hotkey, STT engine,
 // global cleanup, and the per-app verbatim list. Launch-at-login is NOT stored
-// (its source of truth is SMAppService — see LaunchAtLogin), and model storage
-// is derived from SidecarClient.modelsHome(), not a preference.
+// (its source of truth is SMAppService — see LaunchAtLogin), and where the
+// models are is not a preference either (see ModelFolders).
 //
 // Per-app model simplification (documented): Wave-2's `[cleanup_apps]` was an
 // on/off table keyed by bundle id. Because the global switch already carries
@@ -33,16 +33,17 @@ final class OLIVSettings: ObservableObject {
         static let hotkey = "oliv.hotkey"                 // HotkeyKey.id (primary)
         static let hotkeySecondary = "oliv.hotkeySecondary" // HotkeyKey.id or "" = none
         static let undoHotkey = "oliv.undoHotkey"         // undo-last-paste binding; "" = off
-        static let engine = "oliv.engine"                 // STT engine id
+        static let engine = "oliv.engine"                 // Engine.id: this Mac or a server
+        static let polisher = "oliv.polisher"             // PolisherTier.rawValue
         static let cleanupEnabled = "oliv.cleanupEnabled" // global cleanup switch
         static let cleanupMemoryMode = "oliv.cleanupMemoryMode"
         static let verbatimApps = "oliv.verbatimApps"     // [String] lowercased bundle ids
-        static let groqEnabled = "oliv.groqCloudEnabled"  // opt-in cloud fallback toggle
         static let apiEnabled = "oliv.api.enabled"
         static let apiURL = "oliv.api.url"
         static let apiTimeout = "oliv.api.timeout"
         static let legacyReplacements = "oliv.replacements" // pre-Dictionary [String:String]; migrated once, then removed
         static let removeFillers = "oliv.removeFillers"   // W4-T1 filler-word toggle
+        static let smartMode = "oliv.smartMode"           // Smart mode; no Settings control yet
         static let showRecordingIndicator = "oliv.showRecordingIndicator" // W4-T2 HUD toggle
         static let livePreview = "oliv.livePreview"       // #26 words in the HUD while speaking
         static let legacyVocabulary = "oliv.vocabulary"   // pre-Dictionary [String]; migrated once, then removed
@@ -58,57 +59,21 @@ final class OLIVSettings: ObservableObject {
         static let micDevice = "oliv.micDevice"           // MicSelection sentinel or a device UID
         static let echoCancellation = "oliv.echoCancellation" // 0.1.10 AEC toggle
         static let duckOtherAudio = "oliv.duckOtherAudio"     // 0.1.10 ducking toggle
-        // NOTE: the Groq API key is NOT a UserDefaults key — it's a secret and
+        // NOTE: the server's API key is NOT a UserDefaults key — it's a secret and
         // lives in the Keychain (KeychainStore), never on disk in the clear.
     }
 
-    /// The STT engines offered in Settings. The local ones are the shippable
-    /// on-device engines (`typhoon-turbo-mlx` is the Thai-first default); `groq` is the
-    /// opt-in CLOUD tier, surfaced in the picker ONLY when the fallback toggle is
-    /// on AND a key is present (see `availableEngines`). Each maps 1:1 to a
-    /// sidecar engine id.
+    /// Where a dictation can run: OLIV X1 on this Mac, or an OLIV API server.
     struct Engine: Identifiable, Equatable {
         let id: String          // sidecar engine id
         let displayName: String
-        /// The HF repo this engine's weights load from (the sidecar backend's
-        /// default repo — see app/stt/mlx_whisper.py), nil for cloud engines.
-        /// Lets Settings tell "not downloaded" BEFORE the first dictate fails
-        /// under the sidecar's HF_HUB_OFFLINE default.
-        let repo: String?
-        var name: String { id }
-        static let typhoon = Engine(id: "typhoon-turbo-mlx", displayName: "Thai-first (default) — Typhoon Whisper Turbo MLX",
-                                    repo: RequiredModels.stt)
-        static let pathumma = Engine(id: "pathumma-mlx", displayName: "Pathumma MLX (legacy)",
-                                     repo: "kinoppy555/Pathumma-whisper-th-large-v3-mlx")
-        static let mlxLarge = Engine(id: "mlx-large-v3", displayName: "English-heavy — Whisper large-v3 MLX",
-                                     repo: "mlx-community/whisper-large-v3-mlx")
-        static let groq = Engine(id: "groq-large-v3", displayName: "Groq large-v3 (cloud)", repo: nil)
-        static let olivAPI = Engine(id: OLIVAPIClient.engineID, displayName: "OLIV API (remote)", repo: nil)
-        /// The always-available LOCAL engines; `typhoon-turbo-mlx` is the shipped
-        /// default (the benchmarked STT — half Pathumma's size, better on unseen jargon).
-        static let local: [Engine] = [typhoon, pathumma, mlxLarge]
-        static let all: [Engine] = [typhoon, pathumma, mlxLarge, groq, olivAPI]
-    }
+        static let turbo = Engine(id: X1Profile.turboID, displayName: "OLIV X1")
+        static let olivAPI = Engine(id: OLIVAPIClient.engineID, displayName: "OLIV API")
 
-    /// Local engines are always offered; remote engines require explicit opt-in
-    /// and configuration. Pure + static so the picker
-    /// gating is unit-testable without a live store.
-    static func availableEngines(groqEnabled: Bool, groqKeyPresent: Bool,
-                                 apiEnabled: Bool = false, apiConfigured: Bool = false) -> [Engine] {
-        var list = Engine.local
-        if groqEnabled && groqKeyPresent { list.append(.groq) }
-        if apiEnabled && apiConfigured { list.append(.olivAPI) }
-        return list
-    }
-
-    /// The weights repo `engineID` still needs on this machine: nil when the
-    /// engine is ready, is cloud (no local weights), or is unknown. Drives the
-    /// picker's "not downloaded" state + download prompt. `isPresent` is
-    /// injected so the decision unit-tests without touching disk.
-    static func missingRepo(for engineID: String, isPresent: (String) -> Bool) -> String? {
-        guard let engine = Engine.all.first(where: { $0.id == engineID }),
-              let repo = engine.repo, !isPresent(repo) else { return nil }
-        return repo
+        /// The engine for a stored id. OLIV 0.2 offered more of them, on this
+        /// Mac (Typhoon, Pathumma, Whisper) and in the cloud (Groq): whoever
+        /// used one of those now dictates on this Mac. A server stays a server.
+        static func stored(_ id: String?) -> Engine { id == olivAPI.id ? olivAPI : turbo }
     }
 
     private let defaults: UserDefaults
@@ -133,9 +98,19 @@ final class OLIVSettings: ObservableObject {
         didSet { defaults.set(undoHotkeyID, forKey: Key.undoHotkey); onChange?() }
     }
 
-    /// STT engine id handed to the sidecar per dictate.
+    /// Where dictation runs (`Engine.id`); the pages use `place`.
     @Published var engineID: String {
-        didSet { defaults.set(engineID, forKey: Key.engine); onChange?() }
+        didSet {
+            defaults.set(engineID, forKey: Key.engine)
+            // Choosing the server is what turns it on.
+            if usesOLIVAPI, !olivAPIEnabled { olivAPIEnabled = true }
+            onChange?()
+        }
+    }
+
+    /// Which size of the model tidies the text on this Mac.
+    @Published var polisherTier: PolisherTier {
+        didSet { defaults.set(polisherTier.rawValue, forKey: Key.polisher); onChange?() }
     }
 
     /// Global cleanup switch (Wave-2 `cleanup_enabled`).
@@ -146,6 +121,11 @@ final class OLIVSettings: ObservableObject {
     @Published var cleanupMemoryMode: CleanupMemoryMode {
         didSet { defaults.set(cleanupMemoryMode.rawValue, forKey: Key.cleanupMemoryMode); onChange?() }
     }
+
+    /// Smart mode: after cleanup, take out what the speaker took back while
+    /// talking (a corrected value, a phrase started twice, a filler phrase).
+    /// Default OFF and not in Settings until it is validated: `defaults write <bundle id> oliv.smartMode -bool true`.
+    var smartMode: Bool { defaults.bool(forKey: Key.smartMode) }
 
     /// W4-T1 Feature B: strip filler words (อืม/เอ่อ/um/uh/…) before cleanup.
     /// Default ON. Sent per-dictate; the sidecar's protocol default is OFF, so
@@ -289,46 +269,26 @@ final class OLIVSettings: ObservableObject {
         }
     }
 
-    /// Opt-in Groq cloud fallback toggle (W3-T4). Default OFF — OLIV is
-    /// privacy-first/local-by-default, so the cloud tier is only ever reached
-    /// after the user turns this on. Turning it off (or clearing the key) reverts
-    /// a currently-selected groq engine back to the local default.
-    @Published var groqCloudEnabled: Bool {
-        didSet {
-            defaults.set(groqCloudEnabled, forKey: Key.groqEnabled)
-            reconcileEngineSelection()   // may revert engineID (fires its own onChange)
-            onChange?()
-        }
-    }
-
-    /// The Groq API key, backed by the Keychain (NOT UserDefaults — it's a
-    /// secret). Empty == no key. Editing it re-writes the keychain, reconciles the
-    /// engine selection (a cleared key hides the cloud engine), and announces the
-    /// change so the coordinator respawns the sidecar with the new spawn env.
-    @Published var groqAPIKey: String {
-        didSet {
-            keychain.setGroqAPIKey(groqAPIKey)
-            reconcileEngineSelection()
-            onChange?()
-        }
-    }
-
     /// Fired after ANY change (property observers don't run during init, so the
     /// initial load never spuriously re-applies). The app wires this to push the
     /// new values into the live DictationController.
     var onChange: (() -> Void)?
 
     @Published var olivAPIEnabled: Bool {
-        didSet { defaults.set(olivAPIEnabled, forKey: Key.apiEnabled); reconcileEngineSelection(); onChange?() }
+        didSet {
+            defaults.set(olivAPIEnabled, forKey: Key.apiEnabled)
+            if !olivAPIEnabled, usesOLIVAPI { engineID = Engine.turbo.id }
+            onChange?()
+        }
     }
     @Published var olivAPIURL: String {
-        didSet { defaults.set(olivAPIURL, forKey: Key.apiURL); reconcileEngineSelection(); onChange?() }
+        didSet { defaults.set(olivAPIURL, forKey: Key.apiURL); onChange?() }
     }
     @Published var olivAPITimeout: Int {
-        didSet { defaults.set(olivAPITimeout, forKey: Key.apiTimeout); reconcileEngineSelection(); onChange?() }
+        didSet { defaults.set(olivAPITimeout, forKey: Key.apiTimeout); onChange?() }
     }
     @Published var olivAPIKey: String {
-        didSet { keychain.set(olivAPIKey, forAccount: KeychainStore.olivAPIAccount); reconcileEngineSelection(); onChange?() }
+        didSet { keychain.set(olivAPIKey, forAccount: KeychainStore.olivAPIAccount); onChange?() }
     }
 
     var usesOLIVAPI: Bool { engineID == Engine.olivAPI.id }
@@ -344,19 +304,12 @@ final class OLIVSettings: ObservableObject {
             _ = try OLIVAPIConfiguration(url: olivAPIURL, apiKey: olivAPIKey, timeout: TimeInterval(olivAPITimeout))
             return nil
         } catch let error as OLIVAPIError { return error.errorDescription }
-        catch { return String(localized: "Check the API settings.") }
+        catch { return String(localized: "Check the server settings.") }
     }
 
-    /// Remote dictation has no local model prerequisites. Groq still uses local cleanup.
-    var requiredModelRepos: [String] {
-        if usesOLIVAPI { return [] }
-        var repos: [String] = []
-        if let repo = Engine.all.first(where: { $0.id == engineID })?.repo { repos.append(repo) }
-        if cleanupEnabled { repos.append(RequiredModels.cleanup) }
-        return repos
-    }
-
-    init(defaults: UserDefaults = .standard, keychain: KeychainStoring = KeychainStore.shared) {
+    /// `hasPolisher`: whether the files of a size of the model are on this Mac.
+    init(defaults: UserDefaults = .standard, keychain: KeychainStoring = KeychainStore.shared,
+         hasPolisher: (PolisherTier) -> Bool = X1Profile.folders.hasPolisher) {
         self.defaults = defaults
         self.keychain = keychain
         hotkeyID = defaults.string(forKey: Key.hotkey) ?? HotkeyKey.default.id
@@ -379,7 +332,13 @@ final class OLIVSettings: ObservableObject {
                 undoHotkeyID = stored
             }
         }
-        engineID = defaults.string(forKey: Key.engine) ?? SidecarClient.defaultEngine
+        // A server that lost its key or address stays chosen: its page says what
+        // is missing. Recordings never change place by themselves.
+        engineID = Engine.stored(defaults.string(forKey: Key.engine)).id
+        // The large model may be gone (or its disk not connected) today: use
+        // the small one, and leave the choice stored.
+        let tier = defaults.string(forKey: Key.polisher).flatMap(PolisherTier.init(rawValue:)) ?? .x1
+        polisherTier = tier == .x1 || hasPolisher(tier) ? tier : .x1
         cleanupEnabled = defaults.object(forKey: Key.cleanupEnabled) as? Bool ?? true
         cleanupMemoryMode = defaults.string(forKey: Key.cleanupMemoryMode).flatMap(CleanupMemoryMode.init(rawValue:)) ?? .memorySaver
         removeFillers = defaults.object(forKey: Key.removeFillers) as? Bool ?? true
@@ -399,8 +358,6 @@ final class OLIVSettings: ObservableObject {
         duckOtherAudio = defaults.object(forKey: Key.duckOtherAudio) as? Bool ?? true
         let stored = defaults.array(forKey: Key.verbatimApps) as? [String] ?? []
         verbatimApps = Set(stored.map { $0.lowercased() })
-        groqCloudEnabled = defaults.object(forKey: Key.groqEnabled) as? Bool ?? false
-        groqAPIKey = keychain.groqAPIKey() ?? ""
         olivAPIEnabled = defaults.object(forKey: Key.apiEnabled) as? Bool ?? false
         olivAPIURL = defaults.string(forKey: Key.apiURL) ?? OLIVAPIConfiguration.defaultURL
         let apiTimeout = defaults.object(forKey: Key.apiTimeout) as? Int ?? 120
@@ -431,11 +388,6 @@ final class OLIVSettings: ObservableObject {
            let decoded = try? JSONDecoder().decode([AutoLearnCandidate].self, from: data) {
             autoLearnCandidates = Array(decoded.prefix(Self.autoLearnCap))
         }
-        // Defend the picker invariant on load: if a persisted engineID is no
-        // longer offered (e.g. a stored groq selection whose key/toggle is now
-        // gone), fall back to the local default. onChange is still nil here, so
-        // this never spuriously re-applies at startup.
-        reconcileEngineSelection()
     }
 
     // MARK: Convenience
@@ -478,33 +430,6 @@ final class OLIVSettings: ObservableObject {
             keys.append(k)
         }
         return keys
-    }
-
-    /// The engines the picker should offer given the CURRENT cloud-fallback
-    /// state — drives the SwiftUI Picker's ForEach (recomputes when the toggle or
-    /// key changes because both are @Published).
-    var availableEngines: [Engine] {
-        Self.availableEngines(groqEnabled: groqCloudEnabled,
-                              groqKeyPresent: !groqAPIKey.isEmpty,
-                              apiEnabled: olivAPIEnabled, apiConfigured: olivAPIConfiguration != nil)
-    }
-
-    /// The GROQ_API_KEY to hand the sidecar's spawn env, or nil when the cloud
-    /// fallback is off / no key is set — so a local-only session never leaks the
-    /// key into the child. Read by the coordinator on every live-apply.
-    var groqKeyForSidecar: String? {
-        (groqCloudEnabled && !groqAPIKey.isEmpty) ? groqAPIKey : nil
-    }
-
-    /// If the currently-selected engine is no longer offered (the user turned the
-    /// cloud toggle off, or cleared the key, while `groq` was selected), fall the
-    /// selection back to the local default. No-op otherwise. Called from the
-    /// toggle/key observers.
-    private func reconcileEngineSelection() {
-        let offered = availableEngines
-        if !offered.contains(where: { $0.id == engineID }) {
-            engineID = Engine.typhoon.id   // reverts to the shipped default + fires onChange
-        }
     }
 
     /// Add a bundle id to the verbatim set (lowercased). Ignores blank input.

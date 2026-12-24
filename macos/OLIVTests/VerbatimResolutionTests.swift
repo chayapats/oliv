@@ -76,4 +76,17 @@ final class VerbatimResolutionTests: XCTestCase {
             verbatimApps: controller.verbatimApps,
             frontmostBundleID: controller.frontmostBundleID()))
     }
+
+    // Text kept word for word is not reformatted: numbers and repeated words
+    // stay as they were said. With tidying on, the setting decides.
+    func testThaiFormatFollowsTheSettingAndTheCleanup() {
+        for engine in [SidecarClient.defaultEngine, OLIVAPIClient.engineID] {
+            for (setting, cleanup) in [(true, true), (true, false), (false, true), (false, false)] {
+                let options = DictationController.dictationOptions(
+                    engine: engine, cleanup: cleanup, removeFillers: false, entries: [], legacySnippets: [:],
+                    serverAppliesDictionary: false, formatCommands: false, thaiFormat: setting)
+                XCTAssertEqual(options.thaiFormat, setting && cleanup, "\(engine) \(setting) \(cleanup)")
+            }
+        }
+    }
 }

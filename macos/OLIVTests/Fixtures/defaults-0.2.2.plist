@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>oliv.api.enabled</key>
+	<true/>
+	<key>oliv.api.timeout</key>
+	<integer>60</integer>
+	<key>oliv.api.url</key>
+	<string>https://oliv.example.com</string>
+	<key>oliv.cleanupEnabled</key>
+	<true/>
+	<key>oliv.dictionaryAutoLearn</key>
+	<true/>
+	<key>oliv.dictionaryEntries</key>
+	<data>
+	W3sidXNhZ2VDb3VudCI6MCwic291cmNlIjoibWFudWFsIiwiaWQiOiIyQjIxREMxQi0y
+	NzU5LTQzNzItOEFCNC0xQTJFMDVGQ0ExNzgiLCJ3b3JkIjoiT0xJViIsInN0YXJyZWQi
+	OnRydWUsImVuYWJsZWQiOnRydWV9LHsidXNhZ2VDb3VudCI6MCwid29yZCI6Ikt1YmVy
+	bmV0ZXMiLCJpZCI6IkQ1QzM4NEYzLTBCQkMtNEQwRC1BREJBLTE2ODEyMjJBM0IwMCIs
+	ImVuYWJsZWQiOnRydWUsInN0YXJyZWQiOmZhbHNlLCJzb3VyY2UiOiJtYW51YWwifSx7
+	InNvdXJjZSI6Im1hbnVhbCIsImNvcnJlY3Rpb24iOiLguYDguKHguKXguIfguLLguJki
+	LCJ3b3JkIjoidGVhbUBleGFtcGxlLmNvbSIsImlkIjoiNDBBOEQzQkMtOEI1NS00NjRE
+	LThCREYtMDA4RTJCODlFMzEwIiwic3RhcnJlZCI6ZmFsc2UsImVuYWJsZWQiOnRydWUs
+	InVzYWdlQ291bnQiOjB9LHsic291cmNlIjoibWFudWFsIiwidXNhZ2VDb3VudCI6MCwi
+	d29yZCI6IkdyYWZhbmEiLCJzdGFycmVkIjpmYWxzZSwiY29ycmVjdGlvbiI6IuC4geC4
+	o+C4suC4n+C4suC4meC5iOC4siIsImlkIjoiNUUxRjcwQUQtNjcyOC00QkExLUE0Qzgt
+	MUE0NkJBMzQyMkVFIiwiZW5hYmxlZCI6dHJ1ZX1d
+	</data>
+	<key>oliv.duckOtherAudio</key>
+	<false/>
+	<key>oliv.echoCancellation</key>
+	<false/>
+	<key>oliv.engine</key>
+	<string>pathumma-mlx</string>
+	<key>oliv.formatCommands</key>
+	<true/>
+	<key>oliv.historyEnabled</key>
+	<false/>
+	<key>oliv.hotkey</key>
+	<string>chord:59m+58m</string>
+	<key>oliv.hotkeySecondary</key>
+	<string>f19</string>
+	<key>oliv.legacyDictionaryBackup</key>
+	<data>
+	eyJ2b2NhYnVsYXJ5IjpbIk9MSVYiLCJLdWJlcm5ldGVzIl0sInJlcGxhY2VtZW50cyI6
+	eyLguKXguLLguKLguYDguIvguYfguJkiOiIgIOC4guC4reC4muC4hOC4uOC4k+C4hOC4
+	o+C4seC4mlxuIiwi4LmA4Lih4Lil4LiH4Liy4LiZIjoidGVhbUBleGFtcGxlLmNvbSJ9
+	fQ==
+	</data>
+	<key>oliv.legacySnippets</key>
+	<dict>
+		<key>ลายเซ็น</key>
+		<string>  ขอบคุณครับ
+</string>
+	</dict>
+	<key>oliv.micDevice</key>
+	<string>BuiltInMicrophoneDevice</string>
+	<key>oliv.removeFillers</key>
+	<false/>
+	<key>oliv.showRecordingIndicator</key>
+	<false/>
+	<key>oliv.thaiFormat</key>
+	<false/>
+	<key>oliv.undoHotkey</key>
+	<string>chord:59m+56m+6k</string>
+	<key>oliv.verbatimApps</key>
+	<array>
+		<string>com.apple.terminal</string>
+	</array>
+</dict>
+</plist>

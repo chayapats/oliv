@@ -13,25 +13,31 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$BUILD/rust-target}"
 "$CARGO" build --locked --manifest-path "$ROOT/rust/Cargo.toml" --release -p oliv-sidecar -p oliv-tokenizer
 mkdir -p "$BUILD/native-libs"
 cp "$CARGO_TARGET_DIR/release/liboliv_tokenizer.a" "$BUILD/native-libs/"
-xcrun metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
 (cd "$ROOT/macos" && xcodegen generate)
 if [ -f "$ROOT/macos/Package.resolved" ]; then
   RESOLVED="$ROOT/macos/OLIV.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
   mkdir -p "$RESOLVED"
   cp "$ROOT/macos/Package.resolved" "$RESOLVED/Package.resolved"
 fi
-xcodebuild -project "$ROOT/macos/OLIV.xcodeproj" -scheme OLIVInference \
-  -configuration Release -derivedDataPath "$DERIVED" build
 RUNTIME="$BUILD/native-runtime"
-mkdir -p "$RUNTIME"
+[ ! "${OLIV_READY_HELPER:-/}" -ef "$RUNTIME" ] || { echo "OLIV_READY_HELPER is the folder this script writes" >&2; exit 1; }
+rm -rf "$RUNTIME" && mkdir -p "$RUNTIME"
 cp "$CARGO_TARGET_DIR/release/oliv-sidecar" "$RUNTIME/oliv-sidecar"
-cp "$DERIVED/Build/Products/Release/oliv-inference" "$RUNTIME/oliv-inference"
-# Bundle.module resolves from the helper's directory after relocation.
-for bundle in "$DERIVED"/Build/Products/Release/*.bundle; do
-  [ -d "$bundle" ] || continue
-  rm -rf "$RUNTIME/$(basename "$bundle")"
-  cp -R "$bundle" "$RUNTIME/"
-done
-rm -rf "$RUNTIME/whisper-tokenizer"
+# A shortcut for a test build that does not start from nothing:
+#   OLIV_READY_HELPER  a folder with an oliv-inference built before, and its
+#                      mlx-swift_Cmlx.bundle: the helper is not built again
+PRODUCTS="${OLIV_READY_HELPER:-$DERIVED/Build/Products/Release}"
+if [ -z "${OLIV_READY_HELPER:-}" ]; then
+  # Xcode compiles MLX's shaders with it.
+  xcrun metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+  xcodebuild -project "$ROOT/macos/OLIV.xcodeproj" -scheme OLIVInference \
+    -configuration Release -derivedDataPath "$DERIVED" \
+    ${OLIV_SOURCE_PACKAGES:+-clonedSourcePackagesDirPath "$OLIV_SOURCE_PACKAGES"} build
+fi
+cp "$PRODUCTS/oliv-inference" "$RUNTIME/oliv-inference"
+# MLX looks for its shaders in this bundle, beside the helper.
+SHADERS=mlx-swift_Cmlx.bundle
+cp -R "$PRODUCTS/$SHADERS" "$RUNTIME/"
+[ -f "$RUNTIME/$SHADERS/Contents/Resources/default.metallib" ] || { echo "MLX has no compiled shaders" >&2; exit 1; }
 cp -R "$ROOT/macos/OLIVInference/Resources/whisper-tokenizer" "$RUNTIME/"
 printf '{"id":1,"cmd":"ping"}\n' | "$RUNTIME/oliv-sidecar"

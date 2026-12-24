@@ -8,32 +8,26 @@ APP="$BUILD/OLIV.app"
 bash "$ROOT/scripts/check_native_sources.sh"
 bash "$ROOT/scripts/build_native.sh"
 xcodebuild -project "$ROOT/macos/OLIV.xcodeproj" -scheme OLIV -configuration Release \
-  -derivedDataPath "$DERIVED" OLIV_DEFAULT_API_URL="${OLIV_DEFAULT_API_URL:-}" build
+  -derivedDataPath "$DERIVED" ${OLIV_SOURCE_PACKAGES:+-clonedSourcePackagesDirPath "$OLIV_SOURCE_PACKAGES"} \
+  OLIV_DEFAULT_API_URL="${OLIV_DEFAULT_API_URL:-}" build
 rm -rf "$APP"
 cp -R "$DERIVED/Build/Products/Release/OLIV.app" "$APP"
 RT="$APP/Contents/Resources/oliv-runtime"
-mkdir -p "$RT/bin" "$RT/licenses"
+mkdir -p "$RT/bin"
 cp -R "$BUILD/native-runtime/." "$RT/bin/"
-cp "$ROOT/macos/OLIVInference/LICENSE-mlx-audio-swift" "$RT/licenses/"
-cp "$ROOT/macos/OLIVInference/LICENSE-mlx-whisper" "$RT/licenses/"
-cp "$ROOT/macos/OLIVInference/UPSTREAM.md" "$RT/licenses/native-inference.md"
-cp "$ROOT/rust/crates/oliv-text-core/LICENSE-APACHE" "$RT/licenses/LICENSE-APACHE-pythainlp-port"
-cp "$ROOT/rust/crates/oliv-text-core/data/LICENSE-pythainlp" "$RT/licenses/"
-cp "$ROOT/rust/crates/oliv-text/UPSTREAM.md" "$RT/licenses/rust-core.md"
-"${OLIV_CARGO:-$HOME/.cargo/bin/cargo}" metadata --locked --manifest-path "$ROOT/rust/Cargo.toml" \
-  --format-version 1 --filter-platform aarch64-apple-darwin > "$BUILD/rust-metadata.json"
-swift "$ROOT/scripts/collect_rust_licenses.swift" "$BUILD/rust-metadata.json" "$RT/licenses/rust"
-# Ship the licenses for statically linked package dependencies too.
-for package in "$DERIVED"/SourcePackages/checkouts/*; do
-  [ -d "$package" ] || continue
-  for license in "$package"/LICENSE* "$package"/COPYING*; do
-    [ -f "$license" ] || continue
-    cp "$license" "$RT/licenses/$(basename "$package")-$(basename "$license")"
-  done
-done
+bash "$ROOT/scripts/collect_licenses.sh" "${OLIV_SOURCE_PACKAGES:-$DERIVED/SourcePackages}/checkouts" "$RT/licenses"
 # Include Swift's compatibility dylibs for the macOS 14 deployment target.
 xcrun swift-stdlib-tool --copy --scan-executable "$RT/bin/oliv-inference" \
-  --destination "$APP/Contents/Frameworks" --platform macosx
+  --scan-executable "$APP/Contents/MacOS/OLIV" --destination "$APP/Contents/Frameworks" --platform macosx
+# A newer macOS has these libraries itself, so a missing one is only noticed on
+# an older Mac, where the program then does not start at all.
+for program in "$APP/Contents/MacOS/OLIV" "$RT/bin/oliv-sidecar" "$RT/bin/oliv-inference"; do
+  for library in $(otool -L "$program" | awk '$1 ~ /^@rpath\// {print substr($1, 8)}'); do
+    [ -e "$APP/Contents/Frameworks/$library" ] || { echo "$(basename "$program") needs $library, which is not in the app" >&2; exit 1; }
+  done
+done
+# The app downloads its model from this list.
+cmp "$ROOT/models/oliv-x1.json" "$APP/Contents/Resources/oliv-x1.json"
 IDENTITY="${OLIV_SIGN_IDENTITY:-Apple Development}"
 if [ "$IDENTITY" != - ] && ! security find-identity -p codesigning -v | /usr/bin/grep -q "$IDENTITY"; then
   echo "Signing identity unavailable; using ad-hoc" >&2

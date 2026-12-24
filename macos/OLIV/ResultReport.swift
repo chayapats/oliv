@@ -183,7 +183,7 @@ extension ResultReport {
             mode: details.map { modeLabel($0.voiceEdit) } ?? "",
             source: edit?.selection ?? (kind == .translation ? edit?.heard ?? "" : ""),
             instruction: kind == .command ? edit?.heard ?? "" : "",
-            typed: entry.text,
+            typed: entry.typed,
             raw: details?.raw ?? "",
             engine: engine,
             cleanup: details.map { cleanupOf + cleanupLabel($0) } ?? "",
@@ -206,11 +206,12 @@ extension ResultReport {
         }
     }
 
-    /// "On-device · Typhoon (typhoon-turbo-mlx)": the menu's label plus the id.
-    /// The OLIV API is named, never its address. English on every Mac, like
-    /// the rest of the report.
+    /// "On-device · OLIV X1"; the id only of an engine OLIV does not know. The
+    /// OLIV API is named, never its address. English on every Mac, like the
+    /// rest of the report.
     static func engineLabel(_ engineID: String) -> String {
-        "\(DictationExecution(engineID: engineID).reportLabel) (\(engineID))"
+        let execution = DictationExecution(engineID: engineID)
+        return execution == .unknown ? "\(execution.reportLabel) (\(engineID))" : execution.reportLabel
     }
 
     static func cleanupLabel(_ details: TranscriptLog.Details) -> String {

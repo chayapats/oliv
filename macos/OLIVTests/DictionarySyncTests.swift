@@ -72,6 +72,7 @@ final class DictionarySyncTests: XCTestCase {
         if apiEnabled {
             s.olivAPIKey = "oliv-test-key"
             s.olivAPIEnabled = true
+            s.place = .server
         }
         return s
     }
@@ -376,6 +377,7 @@ final class DictionarySyncTests: XCTestCase {
         // deletion is remembered, and the next sync re-uploads the rest.
         settings.olivAPIKey = "oliv-test-key"
         settings.olivAPIEnabled = true
+        settings.place = .server
         await sync.syncNow()
         XCTAssertEqual(server.entries.count, 20)
         settings.olivAPIEnabled = false
@@ -383,6 +385,7 @@ final class DictionarySyncTests: XCTestCase {
         settings.addDictionaryEntry(word: "Offline", correction: nil)
         XCTAssertEqual(sync.state.pending, [.delete(id: server.entries[0].id)])
         settings.olivAPIEnabled = true
+        settings.place = .server
         await sync.syncNow()
         XCTAssertFalse(server.entries.contains { $0.word == "Word0" })
         XCTAssertTrue(server.entries.contains { $0.word == "Offline" })
@@ -402,6 +405,7 @@ final class DictionarySyncTests: XCTestCase {
             settings.addDictionaryEntry(word: "Third", correction: nil)
             settings.dictionaryEntries.removeAll { $0.word == "First" }
             settings.olivAPIEnabled = true
+            settings.place = .server
         }
         await sync.syncNow()
         XCTAssertEqual(Set(settings.dictionaryEntries.map(\.word)), ["Second", "Third"])

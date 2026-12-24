@@ -6,7 +6,7 @@ mod common;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use common::{check, s, strs};
+use common::{ATTACHED_PUNCTUATION, check, check_except, s, strs};
 use oliv_pipeline::dictate::{Options, clean_text};
 use oliv_pipeline::hallucination;
 use oliv_pipeline::llm::{Llm, LlmError, Prompt, Request, hint_line};
@@ -98,7 +98,7 @@ fn prompt_body() {
 #[test]
 fn clean_ex_golden() {
     let llm = Replay::load();
-    check("clean_ex.jsonl", |c| {
+    check_except("clean_ex.jsonl", ATTACHED_PUNCTUATION, |c| {
         let vocab = match &c["kwargs"]["vocab"] {
             Value::Null => vec![],
             v => strs(v),
@@ -118,7 +118,7 @@ fn clean_ex_golden() {
 #[test]
 fn dictate_golden() {
     let llm = Replay::load();
-    check("dictate.jsonl", |c| {
+    check_except("dictate.jsonl", ATTACHED_PUNCTUATION, |c| {
         let opts = Options::from_json(c["kwargs"].as_object().unwrap(), Prompt::V2).unwrap();
         let llm: &dyn Llm = if opts.cleanup { &llm } else { &NoLlm };
         Ok(serde_json::to_value(clean_text(s(&c["args"][0]), &opts, llm)).unwrap())

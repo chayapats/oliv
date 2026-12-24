@@ -125,7 +125,7 @@ final class OLIVAPIClientTests: XCTestCase {
     func testMalformedAndErrorRepliesNeverExposeServerDetails() {
         for json in ["{\"ok\":true}", "{\"ok\":false,\"error\":\"private secret\"}", "<html>secret</html>",
                      "{\"ok\":1,\"final\":\"text\"}", "{\"ok\":true,\"final\":null,\"no_speech\":true}",
-                     "{\"ok\":true,\"final\":12}", "{\"ok\":true,\"final\":\"text\",\"t_stt\":-1}"] {
+                     "{\"ok\":true,\"final\":12}"] {
             XCTAssertThrowsError(try OLIVAPIClient.parseReply(status: 200, data: Data(json.utf8))) {
                 XCTAssertFalse($0.localizedDescription.contains("secret"))
             }
@@ -157,12 +157,50 @@ final class OLIVAPIClientTests: XCTestCase {
         do { _ = try await api.dictate(samples: [0], options: DictationOptions(cleanup: true)); XCTFail() }
         catch OLIVAPIError.cooldown(let seconds) { XCTAssertEqual(seconds, 90) }
         XCTAssertEqual(transport.requests.count, 1)
+        let account = try configuration().account
         let reloaded = OLIVAPIRequestState(defaults: defaults)
-        XCTAssertThrowsError(try reloaded.begin(now: now))
-        XCTAssertNoThrow(try reloaded.begin(now: now.addingTimeInterval(91)))
+        XCTAssertThrowsError(try reloaded.begin(account: account, now: now))
+        XCTAssertNoThrow(try reloaded.begin(account: account, now: now.addingTimeInterval(91)))
         reloaded.end()
         XCTAssertEqual(Set(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("oliv.api.") }),
-                       [OLIVAPIRequestState.deadlineKey], "only the cooldown deadline is persisted")
+                       [OLIVAPIRequestState.deadlineKey, OLIVAPIRequestState.accountKey],
+                       "only the cooldown deadline and whose it is are persisted")
+        XCTAssertFalse(defaults.dictionaryRepresentation().values.contains { "\($0)".contains("test-key-never-real") })
+    }
+
+    /// A server that asks for an hour must not lock out the next one the user sets up.
+    func testAPauseOneServerAskedForDoesNotHoldUpAnother() async throws {
+        let options = DictationOptions(cleanup: false)
+        let first = FixtureTransport(status: 429, headers: ["Retry-After": "3600"], data: Data())
+        _ = try? await client(first).dictate(samples: [0], options: options)
+        let second = FixtureTransport(status: 200, data: Data("{\"ok\":true,\"final\":\"hello\"}".utf8))
+        for (url, key) in [("https://other.example.test", "test-key-never-real"), ("https://api.example.test", "another-key")] {
+            let api = OLIVAPIClient(configuration: try OLIVAPIConfiguration(url: url, apiKey: key), transport: second, state: state)
+            let result = try await api.dictate(samples: [0], options: options)
+            XCTAssertEqual(result.final, "hello")
+        }
+        do { _ = try await client(second).dictate(samples: [0], options: options); XCTFail("the first server still waits") }
+        catch OLIVAPIError.cooldown {}
+    }
+
+    /// The text is what the user is waiting for: odd numbers beside it are not
+    /// a reason to throw it away.
+    func testOddMetadataNeverCostsTheText() throws {
+        for extra in ["\"t_stt\":-1", "\"t_stt\":\"fast\"", "\"raw\":7", "\"fillers_removed\":1.5",
+                      "\"dictionary_revision\":\"x\"", "\"no_speech\":null", "\"new_field\":{\"a\":[1]}"] {
+            let reply = try OLIVAPIClient.parseReply(status: 200, data: Data("{\"ok\":true,\"final\":\"text\",\(extra)}".utf8))
+            XCTAssertEqual(reply.textToPaste, "text", extra)
+            XCTAssertEqual(reply.tSTT, 0, extra)
+        }
+    }
+
+    func testTheKeyShowsInNoDescriptionOfTheConfiguration() throws {
+        let configuration = try configuration()
+        var dumped = ""
+        dump(configuration, to: &dumped)
+        for text in ["\(configuration)", String(reflecting: configuration), dumped, "\(Optional(configuration) as Any)", configuration.account] {
+            XCTAssertFalse(text.contains("test-key-never-real"), text)
+        }
     }
 
     func testServiceUnavailableHeaderAlsoSetsCooldownAndFailureUnlocksState() async throws {
@@ -171,12 +209,12 @@ final class OLIVAPIClientTests: XCTestCase {
         do { _ = try await api.dictate(samples: [0], options: DictationOptions(cleanup: true)); XCTFail() }
         catch { XCTAssertTrue(error is OLIVAPIError) }
         XCTAssertNotNil(defaults.object(forKey: OLIVAPIRequestState.deadlineKey))
-        XCTAssertNoThrow(try state.begin(now: .distantFuture), "request lock was released after failure")
+        XCTAssertNoThrow(try state.begin(account: try configuration().account, now: .distantFuture), "request lock was released after failure")
         state.end()
     }
 
     func testSingleInferenceAndHealthHeaders() async throws {
-        try state.begin(now: Date())
+        try state.begin(account: "", now: Date())
         let transport = FixtureTransport(status: 200, data: Data("{\"ok\":true,\"final\":\"hello\"}".utf8))
         let api = try client(transport)
         do { _ = try await api.dictate(samples: [0], options: DictationOptions(cleanup: false)); XCTFail() }
@@ -220,7 +258,7 @@ final class OLIVAPIClientTests: XCTestCase {
         do { _ = try await client(FixtureTransport(status: 404, data: Data())).dictionary(ops: nil); XCTFail() }
         catch OLIVAPIError.unsupported {}
         // Sync does not take the dictation slot.
-        try state.begin(now: Date())
+        try state.begin(account: "", now: Date())
         _ = try await client(FixtureTransport(status: 200, data: snapshot)).dictionary(ops: nil)
         state.end()
     }

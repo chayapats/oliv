@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class ResultReportTests: XCTestCase {
     private let details = TranscriptLog.Details(
-        raw: "เอ่อ ส่ง design ตอนเก้าโมง", engineID: "typhoon-turbo-mlx", cleanup: true,
+        raw: "เอ่อ ส่ง design ตอนเก้าโมง", engineID: "oliv-typhoon-bi-v2", cleanup: true,
         llmRan: true, gateReason: "dict-hit", guardrailFlag: "ok",
         sttSeconds: 0.84, cleanupSeconds: 0.61, audioSeconds: 4.2)
 
@@ -33,12 +33,12 @@ final class ResultReportTests: XCTestCase {
         XCTAssertEqual(report.typed, "ส่ง design ตอน 9 โมง")
         XCTAssertEqual(report.raw, "เอ่อ ส่ง design ตอนเก้าโมง")
         XCTAssertEqual(report.meant, "")
-        XCTAssertEqual(report.engine, "On-device · Typhoon (typhoon-turbo-mlx)")
+        XCTAssertEqual(report.engine, "On-device · OLIV X1")
         XCTAssertEqual(report.cleanup, "On · language model ran (dict-hit) · guardrail ok")
         XCTAssertEqual(report.appVersion, "OLIV 0.2.2 (build 19) · Mac")
         XCTAssertEqual(report.osVersion, "macOS 15.6 (Build 24G84)")
         XCTAssertEqual(report.timing, "4.2 s audio · speech-to-text 0.8 s · cleanup 0.6 s")
-        XCTAssertEqual(report.title, "[Wrong result] Mac · On-device · Typhoon (typhoon-turbo-mlx)")
+        XCTAssertEqual(report.title, "[Wrong result] Mac · On-device · OLIV X1")
         XCTAssertEqual(report.kind, .dictation)
         XCTAssertEqual(report.mode, "Dictation")
         XCTAssertEqual(report.source, "")
@@ -62,7 +62,7 @@ final class ResultReportTests: XCTestCase {
         XCTAssertEqual(report.typed, "รบกวนส่งไฟล์ deck มาให้หน่อยครับ")
         XCTAssertEqual(report.raw, "เอ่อ ทำให้สุภาพขึ้น")
         XCTAssertEqual(report.cleanup, "Instruction: On · language model ran (dict-hit) · guardrail ok")
-        XCTAssertEqual(report.title, "[Wrong result] Mac · Command mode · On-device · Typhoon (typhoon-turbo-mlx)")
+        XCTAssertEqual(report.title, "[Wrong result] Mac · Command mode · On-device · OLIV X1")
         let values = query(report.url)
         XCTAssertEqual(values["mode"], "Command mode · edit applied")
         XCTAssertEqual(values["source"], "ส่งไฟล์ deck มาด่วน")
@@ -81,7 +81,7 @@ final class ResultReportTests: XCTestCase {
         XCTAssertEqual(report.source, thai)
         XCTAssertEqual(report.instruction, "")
         XCTAssertEqual(report.cleanup, "Thai transcript: On · language model ran (dict-hit) · guardrail ok")
-        XCTAssertEqual(report.title, "[Wrong result] Mac · Translation · On-device · Typhoon (typhoon-turbo-mlx)")
+        XCTAssertEqual(report.title, "[Wrong result] Mac · Translation · On-device · OLIV X1")
         XCTAssertNil(query(report.url)["instruction"], "Command mode only")
         // Cut off at the token limit: the transcript was pasted instead.
         translated.voiceEdit?.applied = false
@@ -139,7 +139,7 @@ final class ResultReportTests: XCTestCase {
         var api = details
         api.engineID = OLIVAPIClient.engineID
         let report = report(details: api)
-        XCTAssertEqual(report.engine, "Cloud · OLIV API (oliv-api)")
+        XCTAssertEqual(report.engine, "Server · OLIV API")
         // The only address in the link is GitHub's.
         let link = report.url.absoluteString
         XCTAssertTrue(link.hasPrefix("https://github.com/chayapats/oliv/issues/new?"))
@@ -205,7 +205,7 @@ final class ResultReportTests: XCTestCase {
 
     func testLongThaiTextIsCutToFitTheLinkAndMarked() {
         let long = String(repeating: "ภาษาไทยยาวมาก ", count: 300)   // 4,200 characters, ~38 KB encoded
-        var report = report(text: long, details: TranscriptLog.Details(raw: long, engineID: "typhoon-turbo-mlx", cleanup: false))
+        var report = report(text: long, details: TranscriptLog.Details(raw: long, engineID: "oliv-typhoon-bi-v2", cleanup: false))
         report.meant = "สั้น ๆ"
         let fitted = report.fitted()
         XCTAssertEqual(fitted.truncated, [.typed, .raw])
@@ -247,7 +247,7 @@ final class ResultReportTests: XCTestCase {
         let values = query(opened[0])
         XCTAssertEqual(values["meant"], "ส่ง design ตอน 9 โมงเช้า")
         XCTAssertEqual(values["typed"], "ส่ง design ตอน 9 โมง (แก้แล้ว)")
-        XCTAssertEqual(values["engine"], "On-device · Typhoon (typhoon-turbo-mlx)")
+        XCTAssertEqual(values["engine"], "On-device · OLIV X1")
     }
 
     /// A release through the native test worker keeps the pipeline's details
@@ -270,7 +270,7 @@ final class ResultReportTests: XCTestCase {
         let sidecar = SidecarClient(command: [executable, "sidecar"])
         defer { sidecar.close() }
         controller.sidecar = sidecar
-        controller.sttEngine = "typhoon-turbo-mlx"
+        controller.sttEngine = "oliv-typhoon-bi-v2"
         controller.cleanupEnabled = true
         controller.historyEnabled = true
         let idle = expectation(description: "release finished")
@@ -289,7 +289,7 @@ final class ResultReportTests: XCTestCase {
         XCTAssertEqual(entry.text, "Hello world.")
         let details = try XCTUnwrap(entry.details)
         XCTAssertEqual(details.raw, "hello world")
-        XCTAssertEqual(details.engineID, "typhoon-turbo-mlx")
+        XCTAssertEqual(details.engineID, "oliv-typhoon-bi-v2")
         XCTAssertTrue(details.cleanup)
         XCTAssertTrue(details.llmRan)
         XCTAssertEqual(details.gateReason, "dict-hit")

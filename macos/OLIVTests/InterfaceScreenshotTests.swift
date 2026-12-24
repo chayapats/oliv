@@ -1,20 +1,19 @@
-// Offscreen renders of the Mac interface — every Settings page, onboarding,
-// the wrong-result report, the menu and the recording HUD — for checking a
+// Offscreen renders of the Mac interface — every page and state of the window,
+// the wrong-result report, the menu and the recording pill — for checking a
 // translation for truncation or clipped Thai vowels and tone marks. Nothing is
 // shown on screen and no real settings, Keychain items, hotkeys, network or
 // microphone are touched.
 //
 // Skipped unless OLIV_SCREENSHOT_DIR is set. To render the Thai interface:
 //
-//   TEST_RUNNER_OLIV_SCREENSHOT_DIR=/tmp/oliv-th TEST_RUNNER_HF_HOME=/tmp/oliv-th-models \
+//   TEST_RUNNER_OLIV_SCREENSHOT_DIR=/tmp/oliv-th \
 //   xcodebuild test -project macos/OLIV.xcodeproj -scheme OLIV \
 //     -destination 'platform=macOS,arch=arm64' -testLanguage th -testRegion TH \
 //     -only-testing:OLIVTests/InterfaceScreenshotTests
 //
-// (HF_HOME points the Models page at an empty folder, so no local paths or
-// model sizes appear in the pictures.) Add TEST_RUNNER_OLIV_SCREENSHOT_APPEARANCE=dark
-// for dark mode; file names then start with `<language>-dark-`. testReadmeArt
-// renders the real HUD frames and windows the README's images are built from.
+// Add TEST_RUNNER_OLIV_SCREENSHOT_APPEARANCE=dark for dark mode; file names
+// then start with `<language>-dark-`. testReadmeArt renders the real pill
+// frames and the report window the README's images are built from.
 
 import AppKit
 import SwiftUI
@@ -31,6 +30,7 @@ final class InterfaceScreenshotTests: XCTestCase {
         guard let dir = ProcessInfo.processInfo.environment["OLIV_SCREENSHOT_DIR"], !dir.isEmpty else {
             throw XCTSkip("set OLIV_SCREENSHOT_DIR to render the interface")
         }
+        WindowInUse.draw()
         outputDir = URL(fileURLWithPath: dir, isDirectory: true)
         try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
         suiteName = "oliv.tests.screenshots.\(UUID().uuidString)"
@@ -38,6 +38,7 @@ final class InterfaceScreenshotTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        WindowInUse.stop()
         if let suiteName { defaults?.removePersistentDomain(forName: suiteName) }
     }
 
@@ -48,28 +49,9 @@ final class InterfaceScreenshotTests: XCTestCase {
     /// `<language>-` or `<language>-dark-`.
     private var prefix: String { dark ? "\(language)-dark-" : "\(language)-" }
 
-    /// Settings with a few Dictionary words, a waiting suggestion and the OLIV
-    /// API filled in with a placeholder server (never a real one).
-    private func sampleSettings() -> OLIVSettings {
-        let settings = OLIVSettings(defaults: defaults, keychain: InMemoryKeychain())
-        _ = settings.addDictionaryEntry(word: "Grafana", correction: "กราฟาน่า")
-        if let entry = settings.addDictionaryEntry(word: "บางแค", correction: nil) {
-            settings.setDictionaryEntryStarred(id: entry.id, starred: true)
-        }
-        _ = settings.addDictionaryEntry(word: "Kubernetes", correction: nil)
-        _ = settings.proposeAutoLearnCandidates(
-            [AutoLearnCandidate(word: "Typhoon", correction: "ไต้ฝุ่น", reason: AutoLearnCandidate.reasonUndoRedictate)],
-            explicit: true)
-        settings.olivAPIEnabled = true
-        settings.olivAPIURL = "https://oliv.example.com"
-        return settings
-    }
-
-    /// `scrolledToEnd` scrolls every scroll view to its end first (the Setup
-    /// window is a fixed 520×560 with a scrolling middle).
-    /// `transparent` leaves out the window background (the HUD floats over
+    /// `transparent` leaves out the window background (the pill floats over
     /// other windows).
-    private func render<V: View>(_ view: V, size: CGSize, name: String, scrolledToEnd: Bool = false,
+    private func render<V: View>(_ view: V, size: CGSize, name: String,
                                  transparent: Bool = false) throws {
         let root = view
             .environment(\.locale, Locale(identifier: language))
@@ -88,15 +70,6 @@ final class InterfaceScreenshotTests: XCTestCase {
         // Let onAppear, timers and async layout settle before drawing.
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         hosting.layoutSubtreeIfNeeded()
-        if scrolledToEnd {
-            for scroll in Self.scrollViews(in: hosting) {
-                guard let document = scroll.documentView else { continue }
-                let end = document.isFlipped ? max(0, document.bounds.height - scroll.contentView.bounds.height) : 0
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        }
         let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
@@ -104,73 +77,288 @@ final class InterfaceScreenshotTests: XCTestCase {
         window.contentView = nil
     }
 
-    /// Voice-editing settings in the throwaway suite, never the user's own.
-    private func sampleVoiceSettings() -> VoiceEditSettings {
-        let voice = VoiceEditSettings(defaults: defaults)
-        voice.commandEnabled = true
-        voice.translateWithSecondary = true
-        voice.addTranslationApp("com.apple.mail")
-        return voice
+    // MARK: The window
+
+    /// One picture's state. Everything a page reads is made here.
+    private struct Scene {
+        var name: String
+        var page = MainPage.home
+        var size = MainWindowController.defaultSize
+        var textScale = 1.0
+        var arrival = Arrival.known
+        var granted = Set(PermissionKind.allCases)
+        /// "Allow" was pressed for these before.
+        var asked: Set<PermissionKind> = []
+        /// The user said no in macOS's box.
+        var microphoneDenied = false
+        var reopening = false
+        var model = ModelStoreState.ready
+        /// What the models of OLIV 0.2 take on this Mac.
+        var oldModels: Int64 = 0
+        var cannotStart: String?
+        var texts = Scene.texts
+        var serverAnswers = true
+        /// Last changes before the picture is taken.
+        var prepare: @MainActor (AppDelegate, FixingModel) -> Void = { _, _ in }
+
+        static let texts = ["ตัว build fail เพราะ dependency version ไม่ตรง",
+                            "พรุ่งนี้ sync กันก่อน meeting แล้วค่อย align กับ client นะ"]
     }
 
-    private static func scrollViews(in view: NSView) -> [NSScrollView] {
-        view.subviews.flatMap { ($0 as? NSScrollView).map { [$0] } ?? scrollViews(in: $0) }
+    private static let total: Int64 = 4_003_594_557
+    private static let oldModels: Int64 = 4_800_000_000
+    private static let noSpace = ModelStoreState.failed(.notEnoughSpace(needed: total, free: 1_250_000_000))
+
+    /// The real window, chrome included, drawn without being put on screen.
+    private func shoot(_ scene: Scene) throws {
+        let name = "\(suiteName!).\(scene.name)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(scene.textScale, forKey: TextScale.key)
+        switch scene.arrival {
+        case .fresh: break
+        case .started: defaults.set("new", forKey: LaunchHistory.firstRunKey)
+        case .fromOldApp: defaults.set("old", forKey: LaunchHistory.firstRunKey)
+        case .updated, .known: defaults.set("done", forKey: LaunchHistory.firstRunKey)
+        }
+        let launch = LaunchHistory(defaults: defaults, version: "0.3.0")
+        func status(_ kind: PermissionKind) -> PermissionStatus { scene.granted.contains(kind) ? .granted : .denied }
+        let coordinator = AppDelegate(
+            launch: launch, settings: OLIVSettings(defaults: defaults, keychain: InMemoryKeychain()),
+            voiceEditSettings: VoiceEditSettings(defaults: defaults),
+            permissions: PermissionsModel(
+                microphone: scene.granted.contains(.microphone) ? .granted : scene.microphoneDenied ? .denied : .notDetermined,
+                inputMonitoring: status(.inputMonitoring), accessibility: status(.accessibility),
+                asked: scene.asked, reopening: scene.reopening),
+            store: ModelStore(state: scene.model, totalBytes: Self.total, oldModelsBytes: scene.oldModels,
+                              cannotStart: scene.cannotStart, minutesLeft: 4))
+        // Settings changed below must not reach a live tap or worker.
+        coordinator.settings.onChange = nil
+        coordinator.voiceEditSettings.onChange = nil
+        // No worker is built for these tests; the scene says whether it can start.
+        coordinator.controller.sidecar?.onCannotStart = nil
+        // 10:42, and one that just arrived.
+        let morning = Calendar.current.date(bySettingHour: 10, minute: 42, second: 0, of: Date()) ?? Date()
+        for (index, text) in scene.texts.enumerated().reversed() {
+            coordinator.appState.recordTranscript(text, date: index == 0 ? Date() : morning)
+        }
+        coordinator.appState.requestedPage = scene.page
+        let fixing = FixingModel()
+        scene.prepare(coordinator, fixing)
+        let answers = scene.serverAnswers
+        let language = self.language
+        let controller = MainWindowController(frameName: nil, present: { _ in }, setPolicy: { _ in }) {
+            AnyView(coordinator.mainWindowContent(checkServer: { _ in answers }, fixing: fixing)
+                .environment(\.locale, Locale(identifier: language)).environment(\.stillPictures, true)
+                .environment(\.controlActiveState, .key).defaultAppStorage(defaults))
+        }
+        controller.show()
+        let window = try XCTUnwrap(controller.window)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.setContentSize(scene.size)
+        let frame = try XCTUnwrap(window.contentView?.superview)
+        frame.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        frame.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+        frame.cacheDisplay(in: frame.bounds, to: rep)
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        try png.write(to: outputDir.appendingPathComponent("\(prefix)\(scene.name).png"))
+        window.close()
     }
 
-    func testCleanupMemoryModes() throws {
-        let settings = sampleSettings()
-        for mode in CleanupMemoryMode.allCases {
-            settings.cleanupMemoryMode = mode
-            try render(GeneralSettingsView().environmentObject(settings),
-                       size: CGSize(width: 720, height: 850), name: "memory-\(mode.rawValue)")
+    func testHome() throws {
+        try shoot(Scene(name: "home-ready"))
+        try shoot(Scene(name: "home-ready-empty", texts: []))
+        try shoot(Scene(name: "home-history-off", texts: [], prepare: { app, _ in app.settings.historyEnabled = false }))
+        try shoot(Scene(name: "home-paused", prepare: { app, _ in app.appState.dictationEnabled = false }))
+        for (name, scene) in Self.permissionStates(home: true) { try shoot(scene("home-\(name)")) }
+        for (name, model) in Self.modelStates {
+            try shoot(Scene(name: "home-model-\(name)", model: model, texts: []))
+        }
+        try shoot(Scene(name: "home-model-space-old-files", model: Self.noSpace, oldModels: Self.oldModels, texts: []))
+        try shoot(Scene(name: "home-cannot-start", cannotStart: "test"))
+        try shoot(Scene(name: "home-cannot-start-trying", cannotStart: "test", prepare: { app, _ in app.startsAgain = true }))
+        try shoot(Scene(name: "home-other-key", prepare: { app, _ in
+            app.settings.hotkeyID = HotkeyChord(keys: [.rightCommand, .rightControl]).id
+        }))
+        try shoot(Scene(name: "home-updated-server", arrival: .fromOldApp, prepare: { app, _ in Self.useServer(app) }))
+        let long = "สรุปประชุมเมื่อเช้า ลูกค้าอยากให้เลื่อน go-live ไปเป็นวันที่ 15 เพราะทีม QA ยังเทส regression ไม่ครบ แล้วก็ขอให้เราส่ง release note กับ checklist ให้ก่อนวันศุกร์ ส่วนเรื่อง budget เดี๋ยวคุยกันอีกทีตอน weekly sync รอบหน้า ฝากทุกคนอัปเดต status ใน Jira ด้วยนะครับ"
+        try shoot(Scene(name: "home-many-texts", texts: [long, "ได้ครับ"] + Scene.texts + Scene.texts))
+    }
+
+    func testHomeServer() throws {
+        try shoot(Scene(name: "home-server-not-set", prepare: { app, _ in
+            Self.useServer(app, url: "")
+        }))
+        try shoot(Scene(name: "home-server-ready", prepare: { app, _ in Self.useServer(app) }))
+        try shoot(Scene(name: "home-server-unreachable", serverAnswers: false, prepare: { app, _ in Self.useServer(app) }))
+    }
+
+    func testFixAWord() throws {
+        let heard = "พรุ่งนี้ประชุมกับทีมกราฟาน่าตอนบ่ายสอง", right = "พรุ่งนี้ประชุมกับทีม Grafana ตอนบ่ายสอง"
+        let texts = [heard] + Scene.texts
+        func begin(_ app: AppDelegate, _ fixing: FixingModel, _ draft: String) -> TranscriptLog.Entry {
+            let entry = app.appState.transcripts.entries[0]
+            fixing.begin(entry)
+            fixing.draft = draft
+            return entry
+        }
+        try shoot(Scene(name: "home-fix-editing", texts: texts, prepare: { app, fixing in _ = begin(app, fixing, right) }))
+        try shoot(Scene(name: "home-fix-learned", texts: texts, prepare: { app, fixing in
+            fixing.save(begin(app, fixing, right), appState: app.appState, settings: app.settings)
+        }))
+        try shoot(Scene(name: "home-fix-nothing-new", texts: texts, prepare: { app, fixing in
+            fixing.save(begin(app, fixing, heard.replacingOccurrences(of: "บ่ายสอง", with: "บ่ายสาม")),
+                        appState: app.appState, settings: app.settings)
+        }))
+    }
+
+    func testFirstRun() throws {
+        for (name, scene) in Self.permissionStates(home: false) { try shoot(scene("first-1-\(name)")) }
+        for (name, model) in Self.modelStates {
+            try shoot(Scene(name: "first-2-model-\(name)", arrival: .fresh, model: model, texts: []))
+        }
+        try shoot(Scene(name: "first-2-model-space-old-files", arrival: .fromOldApp, model: Self.noSpace,
+                        oldModels: Self.oldModels, texts: []))
+        try shoot(Scene(name: "first-2-server-empty", arrival: .fresh, model: .missing, texts: [],
+                        prepare: { app, _ in app.firstRun.choosesServer = true }))
+        try shoot(Scene(name: "first-2-server", arrival: .fresh, model: .missing, texts: [], prepare: { app, _ in
+            app.firstRun.choosesServer = true
+            Self.useServer(app)
+        }))
+        try shoot(Scene(name: "first-3-sentence", arrival: .started, texts: []))
+        try shoot(Scene(name: "first-3-sentence-nothing", arrival: .started, texts: [], prepare: { app, _ in
+            app.firstRun.beginSentence(dictations: 0)
+            app.firstRun.dictationEnded(dictations: 0)
+            app.firstRun.dictationEnded(dictations: 0)
+        }))
+        try shoot(Scene(name: "first-3-sentence-spoken", arrival: .started, texts: [], prepare: Self.speak))
+        try shoot(Scene(name: "first-3-cannot-start", arrival: .started, cannotStart: "test", texts: []))
+        try shoot(Scene(name: "first-3-cannot-start-trying", arrival: .started, cannotStart: "test", texts: [],
+                        prepare: { app, _ in app.startsAgain = true }))
+        try shoot(Scene(name: "first-3-paused", arrival: .started, texts: [],
+                        prepare: { app, _ in app.appState.dictationEnabled = false }))
+        try shoot(Scene(name: "home-first-time", arrival: .started, texts: ["เดี๋ยว forward email ให้"],
+                        prepare: { app, _ in app.firstRun.finish() }))
+        // From the old app: only the download, and one line on what changed.
+        try shoot(Scene(name: "first-old-app-model", arrival: .fromOldApp, model: .missing, texts: []))
+        try shoot(Scene(name: "first-old-app-both", arrival: .fromOldApp, granted: [.microphone, .inputMonitoring],
+                        model: .missing, texts: []))
+    }
+
+    /// The smallest window, and the largest text, where things get cut off.
+    func testSmallWindowAndLargeText() throws {
+        let small = MainWindowController.minimumSize
+        for (suffix, scale) in [("small", 1.0), ("small-large-text", TextScale.steps.last!)] {
+            try shoot(Scene(name: "\(suffix)-home-ready", size: small, textScale: scale))
+            for home in [true, false] {
+                for (name, scene) in Self.permissionStates(home: home) {
+                    var scene = scene("\(suffix)-\(home ? "home" : "first-1")-\(name)")
+                    (scene.size, scene.textScale) = (small, scale)
+                    try shoot(scene)
+                }
+            }
+            for state in Self.modelStates where ["downloading", "paused", "verifying"].contains(state.name) {
+                try shoot(Scene(name: "\(suffix)-home-model-\(state.name)", size: small, textScale: scale, model: state.state,
+                                texts: []))
+                try shoot(Scene(name: "\(suffix)-first-2-model-\(state.name)", size: small, textScale: scale, arrival: .fresh,
+                                model: state.state, texts: []))
+            }
+            try shoot(Scene(name: "\(suffix)-home-model-space", size: small, textScale: scale,
+                            model: Self.noSpace, oldModels: Self.oldModels))
+            try shoot(Scene(name: "\(suffix)-first-2-model-space", size: small, textScale: scale, arrival: .fromOldApp,
+                            model: Self.noSpace, oldModels: Self.oldModels, texts: []))
+            try shoot(Scene(name: "\(suffix)-first-2-server-empty", size: small, textScale: scale, arrival: .fresh,
+                            model: .missing, texts: [], prepare: { app, _ in app.firstRun.choosesServer = true }))
+            try shoot(Scene(name: "\(suffix)-home-server-unreachable", size: small, textScale: scale,
+                            serverAnswers: false, prepare: { app, _ in Self.useServer(app) }))
+            try shoot(Scene(name: "\(suffix)-home-fix-editing", size: small, textScale: scale, prepare: { app, fixing in
+                fixing.begin(app.appState.transcripts.entries[0])
+            }))
+            try shoot(Scene(name: "\(suffix)-first-3-sentence", size: small, textScale: scale, arrival: .started, texts: []))
+            try shoot(Scene(name: "\(suffix)-first-3-sentence-spoken", size: small, textScale: scale, arrival: .started,
+                            texts: [], prepare: Self.speak))
+            try shoot(Scene(name: "\(suffix)-first-2-model-missing", size: small, textScale: scale, arrival: .fresh,
+                            model: .missing, texts: []))
+            try shoot(Scene(name: "\(suffix)-home-first-time", size: small, textScale: scale, arrival: .started,
+                            texts: [], prepare: { app, _ in app.firstRun.finish() }))
+            try shoot(Scene(name: "\(suffix)-first-3-cannot-start", size: small, textScale: scale, arrival: .started,
+                            cannotStart: "test", texts: []))
+            try shoot(Scene(name: "\(suffix)-home-cannot-start", size: small, textScale: scale, cannotStart: "test"))
+            for page in MainPage.allCases where page != .home {
+                try shoot(Scene(name: "\(suffix)-page-\(page.rawValue)", page: page, size: small, textScale: scale,
+                                prepare: Self.addWords))
+            }
+        }
+        try shoot(Scene(name: "large-text-home-ready", textScale: TextScale.steps.last!))
+    }
+
+    /// Every state of the permissions, in the first run or on Home.
+    private static func permissionStates(home: Bool) -> [(name: String, scene: (String) -> Scene)] {
+        func state(_ missing: [PermissionKind], asked: Set<PermissionKind> = [], denied: Bool = false,
+                   reopening: Bool = false) -> (String) -> Scene {
+            { Scene(name: $0, arrival: home ? .known : .fresh, granted: Set(PermissionKind.allCases).subtracting(missing), asked: asked,
+                    microphoneDenied: denied, reopening: reopening, model: home ? .ready : .missing, texts: home ? Scene.texts : []) }
+        }
+        let after: [PermissionKind] = home ? [] : [.accessibility, .inputMonitoring]
+        let last: [PermissionKind] = home ? [] : [.inputMonitoring]
+        return [("permissions", state(PermissionKind.allCases)),
+                ("microphone-asked", state([.microphone] + after, asked: [.microphone])),
+                ("microphone-denied", state([.microphone] + after, asked: [.microphone], denied: true)),
+                ("accessibility", state([.accessibility] + last)),
+                ("accessibility-asked", state([.accessibility] + last, asked: [.accessibility])),
+                ("input-monitoring", state([.inputMonitoring])),
+                ("input-monitoring-asked", state([.inputMonitoring], asked: [.inputMonitoring])),
+                ("reopening", state([], reopening: true))]
+    }
+
+    /// The party when the download has ended, at its height.
+    func testParty() throws {
+        try render(Confetti(time: 1.3), size: CGSize(width: 604, height: 532), name: "party")
+    }
+
+    /// The other pages inside the window.
+    func testOtherPages() throws {
+        for page in MainPage.allCases where page != .home {
+            try shoot(Scene(name: "page-\(page.rawValue)", page: page, prepare: Self.addWords))
         }
     }
 
-    func testSettingsPages() throws {
-        let settings = sampleSettings()
-        let appState = AppState()
-        let sync = DictionarySync(defaults: defaults, autoSync: false)
-        let models = ModelState()
-        let permissions = PermissionsModel()
-        let voice = sampleVoiceSettings()
-        for (index, page) in SettingsPage.allCases.enumerated() {
-            let view = SettingsView(page: page, voice: voice)
-                .environmentObject(appState)
-                .environmentObject(settings)
-                .environmentObject(sync)
-                .environmentObject(models)
-                .environmentObject(permissions)
-            // The window's default size, then tall enough to show the whole page.
-            try render(view, size: CGSize(width: 980, height: 740), name: "settings-\(index + 1)-\(page.rawValue)")
-            try render(view, size: CGSize(width: 980, height: 1700), name: "settings-\(index + 1)-\(page.rawValue)-full")
-        }
+    /// The first sentence has arrived.
+    private static func speak(_ app: AppDelegate, _: FixingModel) {
+        app.firstRun.beginSentence(dictations: 0)
+        app.firstRun.sentence = "เดี๋ยว forward email ให้"
+        app.appState.lastDictation = LastDictationStats(chars: 24, sttSeconds: 0.2, cleanupSeconds: 0.2)
     }
 
-    func testVoiceEditingWithPausedShortcuts() throws {
-        // Both shortcuts overlap another one: Settings says each is paused.
-        let settings = sampleSettings()
-        settings.engineID = OLIVSettings.Engine.typhoon.id
-        settings.hotkeySecondaryID = HotkeyChord(keys: [.rightOption, .rightCommand]).id
-        let voice = sampleVoiceSettings()
-        voice.commandHotkeyID = HotkeyChord.default.id
-        let view = SettingsView(page: .voiceEditing, voice: voice)
-            .environmentObject(AppState())
-            .environmentObject(settings)
-            .environmentObject(DictionarySync(defaults: defaults, autoSync: false))
-            .environmentObject(ModelState())
-            .environmentObject(PermissionsModel())
-        try render(view, size: CGSize(width: 980, height: 1700), name: "settings-voiceEditing-paused-full")
+    private static func addWords(_ app: AppDelegate, _: FixingModel) {
+        _ = app.settings.addDictionaryEntry(word: "Grafana", correction: "กราฟาน่า")
+        _ = app.settings.addDictionaryEntry(word: "Kubernetes", correction: nil)
+        _ = app.settings.proposeAutoLearnCandidates(
+            [AutoLearnCandidate(word: "Slack", correction: "สแล็ก", reason: AutoLearnCandidate.reasonUndoRedictate)],
+            explicit: true)
     }
 
-    func testOnboarding() throws {
-        let settings = sampleSettings()
-        let view = OnboardingView(permissions: PermissionsModel(), models: ModelState(), settings: settings,
-                                  onDone: {})
-        try render(view, size: CGSize(width: 520, height: 560), name: "onboarding")
+    private static let modelStates: [(name: String, state: ModelStoreState)] = [
+        ("missing", .missing), ("downloading", .downloading(received: 2_345_000_000, total: total)),
+        ("paused", .paused(received: 2_345_000_000, total: total)), ("verifying", .verifying),
+        ("offline", .failed(.offline)), ("server", .failed(.server(503))),
+        ("space", .failed(.notEnoughSpace(needed: total, free: 1_250_000_000))),
+        ("damaged", .failed(.damaged)), ("cannot-write", .failed(.cannotWrite)),
+    ]
+
+    private static func useServer(_ app: AppDelegate, url: String = "https://oliv.example.com") {
+        app.settings.olivAPIEnabled = true
+        app.settings.olivAPIURL = url
+        app.settings.olivAPIKey = "oliv_test_key"
+        app.settings.engineID = OLIVSettings.Engine.olivAPI.id
     }
+
+    // MARK: Report, menu, pill
 
     func testResultReport() throws {
-        var details = TranscriptLog.Details(raw: "ประชุม กับ ทีม กราฟาน่า พรุ่งนี้ บ่าย สอง", engineID: "typhoon-turbo-mlx",
+        var details = TranscriptLog.Details(raw: "ประชุม กับ ทีม กราฟาน่า พรุ่งนี้ บ่าย สอง", engineID: X1Profile.turboID,
                                             cleanup: true)
         details.llmRan = true
         details.gateReason = "dict-hit"
@@ -179,15 +367,13 @@ final class InterfaceScreenshotTests: XCTestCase {
         details.cleanupSeconds = 0.4
         details.audioSeconds = 3.2
         let entry = TranscriptLog.Entry(text: "ประชุมกับทีม Grafana พรุ่งนี้บ่ายสอง", details: details)
-        let report = ResultReport.mac(entry: entry, appVersion: "0.2.2", build: "19", macOSVersion: "Version 26.1")
+        let report = ResultReport.mac(entry: entry, appVersion: "0.3.0", build: "23", macOSVersion: "Version 26.1")
         let draft = ResultReportDraft(report: report, open: { _ in XCTFail("nothing opens from a render") })
         draft.meant = "ประชุมกับทีม Grafana พรุ่งนี้บ่ายสองโมง"
-        try render(ResultReportView(draft: draft, onClose: {}), size: CGSize(width: 540, height: 720),
-                   name: "report-preview")
+        try renderReport(draft, name: "report-preview")
         // Long text: the cut note appears.
         draft.typed = String(repeating: "ข้อความยาวมาก ", count: 600)
-        try render(ResultReportView(draft: draft, onClose: {}), size: CGSize(width: 540, height: 760),
-                   name: "report-preview-truncated")
+        try renderReport(draft, name: "report-preview-truncated")
         // A Command mode edit: selection, instruction and result, each labelled.
         details.raw = "ทำ ให้ สุภาพ ขึ้น"
         details.voiceEdit = TranscriptLog.VoiceEdit(
@@ -196,18 +382,31 @@ final class InterfaceScreenshotTests: XCTestCase {
         let edit = TranscriptLog.Entry(text: "รบกวนช่วยส่งไฟล์ deck มาให้หน่อยนะครับ ลูกค้าต้องการภายในบ่ายนี้ครับ",
                                        details: details)
         let command = ResultReportDraft(
-            report: ResultReport.mac(entry: edit, appVersion: "0.2.2", build: "19", macOSVersion: "Version 26.1"),
+            report: ResultReport.mac(entry: edit, appVersion: "0.3.0", build: "23", macOSVersion: "Version 26.1"),
             open: { _ in XCTFail("nothing opens from a render") })
-        try render(ResultReportView(draft: command, onClose: {}), size: CGSize(width: 540, height: 820),
-                   name: "report-preview-command")
+        try renderReport(command, name: "report-preview-command")
+    }
+
+    /// As large as its window, which takes the size the view asks for.
+    private func renderReport(_ draft: ResultReportDraft, name: String) throws {
+        let view = ResultReportView(draft: draft, onClose: {})
+        try render(view, size: NSHostingController(rootView: view).view.fittingSize, name: name)
     }
 
     func testMenu() throws {
         // The real menu is an NSMenu that only exists while the app runs; this
         // lays out the same items, from the same strings, the way the menu shows them.
-        let stats = LastDictationStats(chars: 38, sttSeconds: 0.9, cleanupSeconds: 0.5, engineID: "typhoon-turbo-mlx")
-        try render(MenuPreview(stats: stats), size: CGSize(width: 320, height: 380), name: "menu")
-        try render(RecentMenuPreview(), size: CGSize(width: 640, height: 200), name: "menu-recent")
+        let size = CGSize(width: 300, height: 250)
+        try render(MenuPreview(status: .idle, state: .ready), size: size, name: "menu")
+        try render(MenuPreview(status: .recording, state: .ready), size: size, name: "menu-listening")
+        try render(MenuPreview(status: .idle, state: .paused, listening: false), size: size, name: "menu-paused")
+        try render(MenuPreview(status: .idle, state: .permission(.accessibility), hasText: false), size: size,
+                   name: "menu-permission")
+        try render(MenuPreview(status: .idle, state: .cannotStart), size: size, name: "menu-cannot-start")
+        try render(MenuPreview(status: .idle, state: .ready, kept: 2), size: CGSize(width: 300, height: 290),
+                   name: "menu-recordings-kept")
+        try render(MenuPreview(status: .idle, state: .model(.downloading(received: 2_345_000_000, total: Self.total)),
+                               hasText: false), size: size, name: "menu-downloading")
     }
 
     /// The HUD's fixed canvas (room for the grown live-preview pill and its
@@ -216,55 +415,63 @@ final class InterfaceScreenshotTests: XCTestCase {
 
     func testRecordingHUD() throws {
         let model = HUDModel()
-        model.engineID = "typhoon-turbo-mlx"
         for i in 0..<HUDModel.barCount { model.push(level: Float(abs(sin(Double(i) / 3))) * 0.8) }
         let size = Self.hudSize
         for phase in [HUDPhase.warming, .recording, .processing] {
             model.phase = phase
             try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-\(phase)")
         }
-        // Command mode and translation name themselves instead of the engine.
-        for mode in [DictationMode.translate, .command] {
-            model.mode = mode
-            for phase in [HUDPhase.recording, .processing] {
-                model.phase = phase
-                try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-\(mode)-\(phase)")
-            }
+        // Speaking Thai and typing English says so.
+        model.mode = .translate
+        for phase in [HUDPhase.recording, .processing] {
+            model.phase = phase
+            try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-translate-\(phase)")
         }
         model.mode = .dictate
-        let undo = HotkeyChord.defaultUndo.displayName
-        let notices: [(String, String)] = [
-            ("edit-done", String(localized: "Edited · \(undo) undoes it")),
-            ("edit-nothing", String(localized: "Nothing to change")),
-            ("edit-no-instruction", String(localized: "Didn’t catch an instruction — your text is unchanged")),
-            ("edit-model", String(localized: "Command mode needs the on-device cleanup model — download it in Settings")),
-            ("edit-too-long", VoiceEditRunner.failedNotice("tooLong").text),
-            ("edit-select", VoiceEditRunner.failedNotice("emptySelection").text),
-            ("edit-unsure", VoiceEditRunner.failedNotice("guardrail").text),
-            ("edit-unreachable", VoiceEditRunner.failedNotice("llmError").text),
-            ("edit-other-app", VoiceEditRunner.clipboardNotice(.otherApp).text),
-            ("edit-changed", VoiceEditRunner.clipboardNotice(.changed).text),
-            ("edit-unconfirmed", VoiceEditRunner.clipboardNotice(.unverifiable).text),
-            ("edit-verbatim", VoiceEditRunner.refused(.verbatim).notice?.text ?? ""),
-            ("edit-password", VoiceEditRunner.refused(.passwordManager).notice?.text ?? ""),
-            ("translate-off-here", String(localized: "Translation is off in this app — pasted what you said")),
-            ("translate-model", String(localized: "Translation needs the on-device cleanup model — pasted what you said")),
-            ("translate-failed", String(localized: "Couldn’t translate — pasted what you said")),
-            ("translate-unsure", String(localized: "Couldn’t translate that — pasted what you said")),
-            ("mic", String(localized: "Couldn’t open the microphone — try again")),
-            ("api", String(localized: "OLIV API is disabled or incomplete — check Settings")),
-            ("limit", String(localized: "Hit the \(2)-minute recording limit — the end was cut off")),
-            ("fallback", String(localized: "Used \(DictationExecution(engineID: "typhoon-turbo-mlx").label) fallback")),
-            ("suggestion", DictationController.suggestionNotice(
-                AutoLearnCandidate(word: "Grafana", correction: "กราฟาน่า", reason: AutoLearnCandidate.reasonUndoRedictate))),
-            ("clipboard", String(localized: "Text is on the clipboard — press ⌘V")),
-            ("copied", String(localized: "Copied — press ⌘V to paste")),
-            ("error", OLIVAPIError.http(403).errorDescription ?? ""),
+        model.phase = .recording
+        for (name, line) in [
+            ("start", LivePreviewLine(settled: "", tentative: "เดี๋ยว")),
+            ("words", LivePreviewLine(settled: "เดี๋ยว forward email", tentative: " ให้ แล้วใส่ไว้ใน")),
+            ("long", LivePreviewLine(settled: "พรุ่งนี้เช้าเก้าโมงประชุมทีมที่ห้องใหญ่ ช่วยเตรียมสไลด์เรื่องงบไตรมาสสี่",
+                                     tentative: " ด้วยนะครับ แล้วก็ฝากดู")),
+        ] {
+            model.preview = LivePreview.tail(line)
+            try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-live-\(name)")
+        }
+        model.preview = LivePreviewLine(settled: "", tentative: "")
+        model.reduceMotion = true
+        for phase in [HUDPhase.recording, .processing] {
+            model.phase = phase
+            try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-reduce-motion-\(phase)")
+        }
+        model.reduceMotion = false
+        // What happened, and what to do next.
+        let problems: [(String, HUDNotice?)] = [
+            ("copied", .textCopied), ("mic-not-ready", .micNotReady), ("mic-failed", .micFailed),
+            ("not-transcribed", .notTranscribed(nil)), ("server", .notTranscribed(OLIVAPIError.http(403).errorDescription)),
+            ("cut-off", .cutOff(minutes: 10)),
+            ("downloading", HomeState.model(.downloading(received: 2_345_000_000, total: Self.total)).pressNotice(total: Self.total)),
+            ("no-model", HomeState.model(.missing).pressNotice(total: Self.total)),
+            ("no-space", HomeState.model(.failed(.notEnoughSpace(needed: 1, free: 0))).pressNotice(total: Self.total)),
+            ("no-microphone", HomeState.permission(.microphone).pressNotice(total: Self.total)),
+            ("no-server", HomeState.serverNotSet.pressNotice(total: Self.total)),
+            ("cannot-start", HomeState.cannotStart.pressNotice(total: Self.total)),
         ]
         model.phase = .notice
+        for (name, notice) in problems {
+            model.notice = try XCTUnwrap(notice)
+            try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-problem-\(name)")
+        }
+        let notices: [(String, String)] = [
+            ("translate-off-here", String(localized: "This app gets your exact words, so nothing was translated")),
+            ("translate-failed", String(localized: "Couldn’t translate this time, so OLIV typed what you said")),
+            ("translate-unsure", String(localized: "OLIV wasn’t sure of the English, so it typed what you said")),
+            ("suggestion", DictationController.suggestionNotice(
+                AutoLearnCandidate(word: "Grafana", correction: "กราฟาน่า", reason: AutoLearnCandidate.reasonUndoRedictate))),
+            ("copied", String(localized: "Copied. Press ⌘V to paste")),
+        ]
         for (name, text) in notices {
-            model.noticeText = text
-            model.noticeSymbol = "exclamationmark.triangle.fill"
+            model.notice = HUDNotice(text: text, symbol: "exclamationmark.triangle.fill")
             try render(RecordingHUDView(model: model).padding(10), size: size, name: "hud-notice-\(name)")
         }
     }
@@ -283,13 +490,9 @@ final class InterfaceScreenshotTests: XCTestCase {
             let syllable = max(0, sin(t * 11.0) * 0.8 + sin(t * 23.0 + 1) * 0.35)
             return Float(min(1, max(0.04, phrase * syllable)))
         }
-        let modes: [(String, DictationMode, String)] = [
-            ("dictate", .dictate, "typhoon-turbo-mlx"),
-            ("command", .command, "typhoon-turbo-mlx"), ("translate", .translate, "typhoon-turbo-mlx"),
-        ]
-        for (name, mode, engine) in modes {
+        let modes: [(String, DictationMode)] = [("dictate", .dictate), ("command", .command), ("translate", .translate)]
+        for (name, mode) in modes {
             model.mode = mode
-            model.engineID = engine
             model.resetHistory()
             model.phase = .recording
             var n = 0
@@ -305,32 +508,23 @@ final class InterfaceScreenshotTests: XCTestCase {
                            name: "readme-hud-\(name)-proc-\(frame)", transparent: true)
             }
         }
-        // Live preview: public demo clip mx08 (docs/audio/mx08.mp3) held for its
-        // 4.46 s through the app's own live-preview session (`OLIV
-        // --live-preview-bench`, Typhoon on an M4 Pro) on 3 December 2026. Each
-        // line is what the pill was given, from when it was given: the words
-        // two previews in a row agreed on, then the newest guess. The final
-        // pass then pasted
-        // "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน calendar ด้วยนะ".
+        // Live preview: each line is what the pill is given, from when it is
+        // given: the words two previews in a row agreed on, then the newest
+        // guess.
         let previews: [(at: Double, line: LivePreviewLine)] = [
-            (1.07, LivePreviewLine(settled: "", tentative: "เดี๋ยวผมโพสต์ครับครับครับ")),
-            (1.37, LivePreviewLine(settled: "เดี๋ยวผม", tentative: "เฝ้าไว้แล้ว")),
-            (1.70, LivePreviewLine(settled: "เดี๋ยวผม", tentative: " forward อิเมลล์อิเมลล์")),
-            (2.05, LivePreviewLine(settled: "เดี๋ยวผม forward", tentative: " email นัดใหม่ครับ")),
-            (2.42, LivePreviewLine(settled: "เดี๋ยวผม forward email", tentative: " นัดหมายให้ครับครับครับ")),
-            (2.72, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้", tentative: "ใส่ว่า")),
-            (3.11, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่", tentative: "วนัยคาราชี")),
-            (3.46, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่", tentative: "ไว้ในคาเลนดาร์ด้วย")),
-            (3.83, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน", tentative: " calendar ด้วยนะ")),
-            (4.19, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน calendar ด้วยนะ", tentative: "")),
+            (0.85, LivePreviewLine(settled: "", tentative: "เดี๋ยวผม")),
+            (1.46, LivePreviewLine(settled: "เดี๋ยวผม", tentative: " forward อีกที")),
+            (2.12, LivePreviewLine(settled: "เดี๋ยวผม forward", tentative: " email นัดใหม่")),
+            (2.79, LivePreviewLine(settled: "เดี๋ยวผม forward email", tentative: " นัดหมายให้ใส่ไว้ใน")),
+            (3.46, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ใน", tentative: "คาเลนดาร์ด้วยนะ")),
+            (4.06, LivePreviewLine(settled: "เดี๋ยวผม forward email นัดหมายให้ใส่ไว้ในคาเลนดาร์ด้วยนะ", tentative: "")),
         ]
         model.mode = .dictate
-        model.engineID = "typhoon-turbo-mlx"
         model.resetHistory()
         model.phase = .recording
         var n = 0
         for _ in 0..<HUDModel.barCount { model.push(level: 0.03) }
-        for frame in 0..<56 {   // 4.46 s at 12.5 frames a second
+        for frame in 0..<56 {   // 12.5 frames a second
             let t = Double(frame) / 12.5
             for _ in 0..<3 { model.push(level: level(n)); n += 1 }
             if let line = previews.last(where: { $0.at <= t })?.line { model.preview = LivePreview.tail(line) }
@@ -344,18 +538,9 @@ final class InterfaceScreenshotTests: XCTestCase {
                        name: "readme-hud-live-proc-\(frame)", transparent: true)
         }
 
-        model.phase = .notice
-        let undo = HotkeyChord.defaultUndo.displayName
-        model.noticeText = String(localized: "Edited · \(undo) undoes it")
-        model.noticeSymbol = "wand.and.stars"
-        try render(RecordingHUDView(model: model).padding(10), size: size,
-                   name: "readme-hud-notice-edited", transparent: true)
-
-        // The wrong-result preview, filled from a real result: public demo clip
-        // hx206 in the 28 October 2026 benchmark run (0.2.2, Typhoon + Gemma),
-        // shown as 0.2.3 would report it.
+        // The wrong-result preview, filled from a real result of a public clip.
         var details = TranscriptLog.Details(raw: "เก็บเวคเทอร์ไว้ในพายโคน แล้วต่อกับแหล่งเชนทำแร็ก",
-                                            engineID: "typhoon-turbo-mlx", cleanup: true)
+                                            engineID: X1Profile.turboID, cleanup: true)
         details.llmRan = true
         details.gateReason = "suspect-tokens+loan-compound"
         details.guardrailFlag = "ok"
@@ -364,92 +549,51 @@ final class InterfaceScreenshotTests: XCTestCase {
         details.audioSeconds = 4.6
         let typed = "เก็บ vector ไว้ใน PyTorch แล้วต่อกับแหล่ง chain ทำ rack"
         let entry = TranscriptLog.Entry(text: typed, details: details)
-        let report = ResultReport.mac(entry: entry, appVersion: "0.2.3", build: "20",
+        let report = ResultReport.mac(entry: entry, appVersion: "0.3.0", build: "23",
                                       macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString)
         let draft = ResultReportDraft(report: report, open: { _ in XCTFail("nothing opens from a render") })
         draft.meant = "เก็บ vector ไว้ใน Pinecone แล้วต่อกับ LangChain ทำ RAG"
-        try render(ResultReportView(draft: draft, onClose: {}), size: CGSize(width: 540, height: 720),
-                   name: "readme-report-preview")
-        try render(RecentMenuPreview(items: [typed, "migrate database จาก MySQL ไป PostgreSQL แล้วอัปเดต Connection String"]),
-                   size: CGSize(width: 640, height: 200), name: "readme-menu-recent", transparent: true)
+        try renderReport(draft, name: "readme-report-preview")
     }
 }
 
-/// The Recent submenu with its Report a Wrong Result submenu open.
-private struct RecentMenuPreview: View {
-    var items = ["ประชุมกับทีม Grafana พรุ่งนี้บ่ายสอง", "ส่งไฟล์ให้หน่อยนะ"]
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            menu {
-                ForEach(items, id: \.self) { item(Text(verbatim: $0)) }
-                Divider().padding(.vertical, 5)
-                item(Text("Report a Wrong Result"), trailing: "›")
-            }
-            menu {
-                ForEach(items, id: \.self) { item(Text(verbatim: $0)) }
-            }
-            .padding(.top, 62)
-        }
-        .padding(10)
-    }
-
-    private func menu<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) { content() }
-            .font(.system(size: 13))
-            .padding(.vertical, 6)
-            .frame(width: 290, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.1)))
-    }
-
-    private func item(_ content: Text, trailing: String? = nil) -> some View {
-        HStack(spacing: 6) {
-            content.lineLimit(1)
-            Spacer(minLength: 12)
-            if let trailing { Text(trailing).foregroundStyle(.secondary) }
-        }
-        .padding(.horizontal, 22).padding(.vertical, 3)
-    }
-}
-
-/// The menu bar menu's items (MenuContentView), drawn like a menu.
+/// The menu's items (MenuContentView), drawn like a menu.
 private struct MenuPreview: View {
-    let stats: LastDictationStats
+    let status: DictationStatus
+    let state: HomeState
+    var listening = true
+    var hasText = true
+    var kept = 0
 
     var body: some View {
-        let execution = DictationExecution(engineID: "typhoon-turbo-mlx")
         VStack(alignment: .leading, spacing: 0) {
-            item(Text("OLIV — \(DictationStatus.idle.label)"), dimmed: true)
-            item(Label("Engine: \(execution.label)", systemImage: execution.systemImage), dimmed: true)
-            item(Text(stats.menuLine).font(.caption), dimmed: true)
-            item(Text("Enable dictation"), check: true)
-            item(Text("Recent…"), trailing: "›")
+            item(Text(verbatim: MenuContentView.statusLine(status, state, key: .default)), dimmed: true)
             Divider().padding(.vertical, 5)
-            item(Text("Setup… (action needed)"))
+            if kept > 0 {
+                item(Text("Try Again (\(kept) recordings kept)"))
+                item(Text("Delete Kept Recordings"))
+            }
+            item(Text("Open OLIV"))
+            item(Text("Copy last text"), dimmed: !hasText)
+            item(Text(listening ? "Pause listening" : "Start listening"))
+            Divider().padding(.vertical, 5)
             item(Text("Check for Updates…"))
-            item(Text("Settings…"), trailing: "⌘,")
-            item(Text("Review Dictionary Suggestions (\(1))…"))
-            Divider().padding(.vertical, 5)
-            item(Text("Copy Diagnostics"))
             item(Text("Quit OLIV"), trailing: "⌘Q")
         }
         .font(.system(size: 13))
         .padding(.vertical, 6)
-        .frame(width: 300, alignment: .leading)
+        .frame(width: 270, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.1)))
         .padding(10)
     }
 
-    private func item<Content: View>(_ content: Content, dimmed: Bool = false, check: Bool = false,
-                                     trailing: String? = nil) -> some View {
+    private func item<Content: View>(_ content: Content, dimmed: Bool = false, trailing: String? = nil) -> some View {
         HStack(spacing: 6) {
-            Text(verbatim: check ? "✓" : " ").frame(width: 12)
             content.foregroundStyle(dimmed ? .secondary : .primary)
             Spacer(minLength: 12)
             if let trailing { Text(trailing).foregroundStyle(.secondary) }
         }
-        .padding(.horizontal, 10).padding(.vertical, 3)
+        .padding(.horizontal, 14).padding(.vertical, 3)
     }
 }

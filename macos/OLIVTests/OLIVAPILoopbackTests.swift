@@ -1,10 +1,10 @@
 import XCTest
 @testable import OLIV
 
-/// Real sockets exercise the production Rust redirect/TLS behavior that URLProtocol
+/// Real sockets exercise the redirect and TLS behavior that URLProtocol
 /// fixtures cannot establish. Synthetic audio and test keys only.
 final class OLIVAPILoopbackTests: XCTestCase {
-    func testNativeRequestCancellationStopsPromptly() async throws {
+    func testCancellationStopsPromptly() async throws {
         let server = try LoopbackAPIServer()
         defer { server.close() }
         let client = OLIVAPIClient(configuration: try OLIVAPIConfiguration(url: server.url + "/stall", apiKey: "dummy"))
@@ -49,7 +49,7 @@ final class OLIVAPILoopbackTests: XCTestCase {
         defer { server.close() }
         let client = OLIVAPIClient(configuration: try OLIVAPIConfiguration(url: server.url, apiKey: "dummy"))
         do { try await client.health(); XCTFail("untrusted certificate accepted") }
-        catch OLIVAPIError.network {}
+        catch OLIVAPIError.certificate {}
     }
 }
 
