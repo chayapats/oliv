@@ -35,7 +35,7 @@ That's all! OLIV now works in your other apps too, even without internet. Click 
 <summary><b>Why does it ask for three permissions?</b></summary>
 
 - **Microphone:** to hear you while you hold the key.
-- **Accessibility:** to type into the app you're using. If you switch on **Spell names that are on screen**, also to read those names.
+- **Accessibility** (macOS 27 calls it Device Control and Data Access)**:** to type into the app you're using. If you switch on **Spell names that are on screen**, also to read those names.
 - **Input Monitoring:** to notice that you're holding the key, whichever app you're in.
 
 </details>

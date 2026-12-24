@@ -135,7 +135,7 @@ final class ModelStoreTests: XCTestCase {
         // A connection that breaks may take its last bytes with it: each next
         // request starts somewhere further on, never at the beginning.
         let starts = resumes(of: big)
-        XCTAssertEqual(starts.count, 2)
+        guard starts.count == 2 else { return XCTFail("\(starts.count) resumes instead of 2") }
         XCTAssertGreaterThan(starts[0], 0)
         XCTAssertGreaterThan(starts[1], starts[0])
         XCTAssertLessThanOrEqual(starts[1], 500_000)
@@ -184,6 +184,10 @@ final class ModelStoreTests: XCTestCase {
         }
         store.startDownload()
         try await waitReady(store)
+        // A run that was stopped after the one before it had finished leaves
+        // its folder, but never anything in it.
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: path(".download").path)) ?? [], [])
+        try? FileManager.default.removeItem(at: path(".download"))
         try assertInPlace()
     }
 

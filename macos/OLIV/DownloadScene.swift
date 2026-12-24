@@ -239,8 +239,11 @@ struct Party: View {
 struct Confetti: View {
     let time: TimeInterval
 
-    private static let colors: [Color] = [0x8FB04A, 0x526E29, 0xD94F3D, 0xF2C14E, 0xF4EBD0].map { hex in
-        Color(.sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    private static let colors = [color(0x8FB04A), color(0x526E29), color(0xD94F3D), color(0xF2C14E), color(0xF4EBD0)]
+
+    private static func color(_ hex: Int) -> Color {
+        let red = Double(hex >> 16 & 0xFF), green = Double(hex >> 8 & 0xFF), blue = Double(hex & 0xFF)
+        return Color(.sRGB, red: red / 255, green: green / 255, blue: blue / 255)
     }
 
     /// The same every time: a number between 0 and 1 for piece `i`.
