@@ -34,7 +34,9 @@ bash scripts/build_app.sh    # -> build/OLIV.app
 The first build resolves pinned Swift packages and Rust crates, cached after that. `xcodebuild` Debug by itself is ad-hoc
 signed and is the wrong binary to grant Accessibility / Input Monitoring.
 
-Release packaging (signed `.dmg` + Sparkle appcast) is `bash scripts/release.sh X.Y.Z`.
+A release (signed and notarized `.dmg`, update feed, release text) is made by
+`bash scripts/release.sh X.Y.Z BUILD`; add `--dry-run` to try it without an Apple account.
+`bash scripts/test_check_bundle.sh` tests the checks it runs on the app.
 
 ## Tests to run
 

@@ -1,6 +1,6 @@
 import Foundation
 
-// Optional integration check: requires the already downloaded cleanup model.
+// Optional integration check: needs OLIV_CLEANUP_MODEL_DIRECTORY.
 // No microphone, private examples, downloads, settings writes or network calls.
 let directory = CommandLine.arguments.dropFirst().first ?? "build/native-runtime"
 let process = Process(), input = Pipe(), output = Pipe()

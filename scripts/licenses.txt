@@ -1,0 +1,35 @@
+# Whose code is in the Mac app, and the licence files that travel with it.
+# scripts/collect_licenses.sh copies them into the app, scripts/check_bundle.sh
+# looks for them there. The Rust crates are not here: cargo knows them.
+#
+#   where      "oliv" is this repository; the others are the packages in
+#              macos/Package.resolved, and each of them has to be here
+#   file       its path there
+#   in the app its name in the app; "-" for a file, or a whole package, whose
+#              code is not in the app
+#
+# where         file                                         in the app
+oliv            LICENSE                                      LICENSE-oliv
+oliv            macos/OLIVInference/UPSTREAM.md              native-inference.md
+oliv            macos/OLIVInference/LICENSE-mlx-audio-swift  LICENSE-mlx-audio-swift
+oliv            macos/OLIVInference/LICENSE-mlx-whisper      LICENSE-mlx-whisper
+oliv            macos/OLIVInference/LICENSE-mlx-vlm          LICENSE-mlx-vlm
+oliv            macos/OLIVInference/Resources/whisper-tokenizer/LICENSE  LICENSE-whisper-tokenizer
+oliv            rust/crates/oliv-text/UPSTREAM.md            rust-core.md
+sparkle         LICENSE                                      LICENSE-sparkle
+sparkle         Vendor/ed25519-sparkle/license.txt           LICENSE-sparkle-ed25519
+mlx-swift       LICENSE                                      LICENSE-mlx-swift
+mlx-swift       ACKNOWLEDGMENTS.md                           ACKNOWLEDGMENTS-mlx-swift.md
+mlx-swift       Source/Cmlx/mlx/LICENSE                      LICENSE-mlx
+mlx-swift       Source/Cmlx/mlx/ACKNOWLEDGMENTS.md           ACKNOWLEDGMENTS-mlx.md
+mlx-swift       Source/Cmlx/mlx-c/LICENSE                    LICENSE-mlx-c
+mlx-swift       Source/Cmlx/mlx-c/ACKNOWLEDGMENTS.md         ACKNOWLEDGMENTS-mlx-c.md
+mlx-swift       Source/Cmlx/metal-cpp/LICENSE.txt            LICENSE-metal-cpp
+mlx-swift       Source/Cmlx/fmt/LICENSE                      LICENSE-fmt
+mlx-swift       Source/Cmlx/json/LICENSE.MIT                 LICENSE-json
+mlx-swift-lm    LICENSE                                      LICENSE-mlx-swift-lm
+mlx-swift-lm    ACKNOWLEDGMENTS.md                           ACKNOWLEDGMENTS-mlx-swift-lm.md
+mlx-swift-lm    Libraries/MLXCXGrammar/xgrammar/LICENSE      -
+mlx-swift-lm    Libraries/MLXCXGrammar/xgrammar/NOTICE       -
+swift-numerics  LICENSE.txt                                  LICENSE-swift-numerics
+swift-syntax    *                                            -

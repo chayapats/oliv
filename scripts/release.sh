@@ -1,332 +1,204 @@
 #!/usr/bin/env bash
+# Build one OLIV release, ready to publish. It never uploads to GitHub; the
+# commands for that are printed at the end.
 #
-# release.sh — cut a OLIV release (W5-T1). Turns a version number into a
-# distributable, Sparkle-ready artifact set:
+#   bash scripts/release.sh X.Y.Z BUILD                 the real thing
+#   bash scripts/release.sh X.Y.Z BUILD --dry-run       no Apple, no signing key
 #
-#   dist/OLIV-X.Y.Z.dmg   the compressed, code-signed disk image users download
-#   dist/appcast.xml        the Sparkle feed (EdDSA-signed) that points at it
+#   --app OLIV.app      package this app instead of building one
+#   --default-server    build OLIV_DEFAULT_API_URL from release.local.env into
+#                       the app; without it, a release has no server address
 #
-# Pipeline: stamp version -> rebuild the self-contained bundle (build_app.sh) ->
-# make + sign the dmg -> notarize+staple IF a notary profile exists (else print
-# the one-time setup and continue local-only) -> sign the dmg with Sparkle +
-# (re)generate the appcast -> print the `gh release create --repo "$OWNER/oliv" ...` command.
+# BUILD is the number Sparkle compares. It has to be above the one on GitHub,
+# and both numbers have to be in macos/project.yml: if they are not, the script
+# writes them there and stops, so that the release is always a committed state.
 #
-# Everything EXCEPT notarization + the GitHub push works today under the machine's
-# Apple Development identity. The two things gated on the paid Apple Developer
-# Program (W5-T2) are called out loudly and degrade to instructions, never a hard
-# failure — so the day the cert + notary profile + GitHub repo exist, the same
-# command produces a fully-notarized, publishable release with no code change.
+# Leaves in dist/ (a dry run: in dist/dry-run/):
+#   OLIV-X.Y.Z.dmg            signed, notarized, stapled
+#   OLIV.dmg                  the same file, for the address that never changes
+#   appcast.xml               the update feed, signed for Sparkle
+#   RELEASE_NOTES_X.Y.Z.md    the text of the GitHub release
+#   BUILD-INFO.txt            commit, sizes and checksums
 #
-# Usage:  bash scripts/release.sh X.Y.Z
-# Signing identity: OLIV_SIGN_IDENTITY (same knob as build_app.sh); defaults to
-# "Apple Development", ad-hoc "-" fallback (ad-hoc can't be notarized).
-
+# Signing: a "Developer ID Application" certificate in the keychain (or
+# OLIV_SIGN_IDENTITY). Notarization, once per machine:
+#   xcrun notarytool store-credentials oliv-notary --apple-id … --team-id … --password …
+# or OLIV_NOTARY_APPLE_ID, OLIV_NOTARY_TEAM_ID and OLIV_NOTARY_PASSWORD.
 set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD="$ROOT/build"; DIST="$ROOT/dist"; SCRIPTS="$ROOT/scripts"
+PROJECT="$ROOT/macos/project.yml"; NOTARY_PROFILE=oliv-notary
+REPO=chayapats/oliv
+step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[33mWARNING: %s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[31mSTOP: %s\033[0m\n' "$*" >&2; exit 1; }
 
-# --------------------------------------------------------------------------- #
-# Paths + helpers (repo layout mirrors build_app.sh).
-# --------------------------------------------------------------------------- #
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUILD="$ROOT/build"
-CACHE="$BUILD/cache"
-DIST="$ROOT/dist"
-APP="$BUILD/OLIV.app"
-PROJECT_YML="$ROOT/macos/project.yml"
+VERSION="${1:-}"; BUILD_NUMBER="${2:-}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || die "usage: bash scripts/release.sh X.Y.Z BUILD [--dry-run] [--app OLIV.app] [--default-server]"
+shift 2
+DRY=0 APP="" SERVER_OPTION=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --app) APP="${2:-}"; shift; [ -d "$APP/Contents" ] || die "no app at '$APP'" ;;
+    --default-server) SERVER_OPTION=(--default-server) ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+[ "$DRY" = 0 ] || DIST="$DIST/dry-run"
+# In a dry run a missing condition is a warning, so that the rest gets tried.
+need() { if [ "$DRY" = 1 ]; then warn "$*"; else die "$*"; fi; }
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/oliv-release.XXXXXX")"; KEYS="$(mktemp -d)"; MOUNT=""
+cleanup() { [ -z "$MOUNT" ] || hdiutil detach "$MOUNT" >/dev/null 2>&1 || true; rm -rf "$WORK" "$KEYS"; }
+trap cleanup EXIT
 
-log()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
-warn() { printf '\033[33mWARN: %s\033[0m\n' "$*" >&2; }
-die()  { printf '\033[31mBLOCKED: %s\033[0m\n' "$*" >&2; exit 1; }
-
-# --------------------------------------------------------------------------- #
-# Config. Pin Sparkle to the SAME release the app embeds (project.yml) so the
-# framework and the CLI tools (generate_keys / sign_update / generate_appcast)
-# are one matched set. OLIV_GITHUB_OWNER is a PLACEHOLDER until the repo exists
-# (W5-T2) — the feed URL in Info.plist and the enclosure URLs here both reference
-# it, and this script WARNS while it is still the placeholder.
-# --------------------------------------------------------------------------- #
-SPARKLE_VER="2.9.4"
-SPARKLE_URL="https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VER}/Sparkle-${SPARKLE_VER}.tar.xz"
-SPARKLE_DIR="$CACHE/sparkle-${SPARKLE_VER}"
-SPARKLE_TARBALL="$CACHE/Sparkle-${SPARKLE_VER}.tar.xz"
-# The signing key's Keychain account (Sparkle's default; set by bin/generate_keys).
-ED_ACCOUNT="ed25519"
-
-GITHUB_OWNER="chayapats"
-NOTARY_PROFILE="oliv-notary"
-
-# Operator-only settings kept out of git (release.local.env is gitignored), e.g.
-#   OLIV_DEFAULT_API_URL=https://oliv.example.com
-# which build_app.sh bakes into Info.plist as the Settings default server URL.
-if [ -f "$ROOT/release.local.env" ]; then
-  set -a; . "$ROOT/release.local.env"; set +a
-fi
-# A baked-in default reaches every new install, so it must be one the app
-# accepts from anywhere: an https URL with a host and no credentials.
-if [ -n "${OLIV_DEFAULT_API_URL:-}" ] &&
-   ! [[ "$OLIV_DEFAULT_API_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]@]*)?$ ]]; then
-  die "OLIV_DEFAULT_API_URL must be an https:// URL with a host, got '$OLIV_DEFAULT_API_URL'"
-fi
-
-# --------------------------------------------------------------------------- #
-# 0. Args + preconditions.
-# --------------------------------------------------------------------------- #
-VERSION="${1:-}"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-  || die "usage: bash scripts/release.sh X.Y.Z   (got: '${VERSION:-<none>}')"
-
-[ "$(uname -m)" = "arm64" ] || die "packages an aarch64 runtime; run on Apple Silicon."
-command -v xcodegen >/dev/null || die "xcodegen not found (brew install xcodegen)."
-command -v hdiutil  >/dev/null || die "hdiutil not found (should ship with macOS)."
-
-if grep -q "$GITHUB_OWNER" "$PROJECT_YML"; then
-  warn "SUFeedURL / release URLs still use the placeholder '$GITHUB_OWNER'."
-  warn "Sparkle updates will 404 until you create the GitHub repo and replace it"
-  warn "in macos/project.yml (SUFeedURL). Continuing;"
-  warn "the artifacts are still valid for local testing / manual install."
-fi
-
-# --------------------------------------------------------------------------- #
-# Resolve the signing identity EXACTLY as build_app.sh does, so the dmg is signed
-# with the same authority as the app inside it.
-# --------------------------------------------------------------------------- #
-IDENTITY="${OLIV_SIGN_IDENTITY:-Apple Development}"
-if ! security find-identity -p codesigning -v | grep -q "$IDENTITY"; then
-  warn "signing identity '$IDENTITY' not found — falling back to ad-hoc (NOT notarizable)."
-  IDENTITY="-"
-fi
-
-# ONLY a "Developer ID Application" cert can be notarized. An "Apple Development"
-# cert — which is this script's DEFAULT, and which `security find-identity` happily
-# reports as present — signs a bundle that Apple then rejects with "not signed with
-# a valid Developer ID certificate" + "no secure timestamp" (a Developer ID signature
-# carries a secure timestamp; a development one does not). That failure is knowable
-# HERE, for free. It cost a full round-trip to Apple's notary service and an
-# unstaplable dmg before this check existed, so: if we hold notary credentials, we
-# are cutting a real release, and a non-Developer-ID identity is a hard stop.
-if [[ "$IDENTITY" != "Developer ID Application"* ]] \
-   && xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
-  die "identity '$IDENTITY' cannot be notarized, but notary credentials exist.
-    Apple only notarizes a 'Developer ID Application' certificate.
-    Re-run as:
-      OLIV_SIGN_IDENTITY=\"$(security find-identity -v -p codesigning \
-        | sed -n 's/.*\"\(Developer ID Application: [^\"]*\)\".*/\1/p' | head -1)\" \\
-        bash scripts/release.sh $VERSION"
-fi
-
-# --------------------------------------------------------------------------- #
-# 1. Stamp the version into project.yml (single source of truth), regenerate.
-#    MARKETING_VERSION  -> the arg (CFBundleShortVersionString, display).
-#    CURRENT_PROJECT_VERSION -> previous + 1 (CFBundleVersion, Sparkle's monotonic
-#    update comparator — must strictly increase for Sparkle to offer the update).
-#    Both flow into Info.plist via the $(...) mapping in project.yml.
-# --------------------------------------------------------------------------- #
-log "1. Stamp version $VERSION into macos/project.yml"
-CUR_BUILD="$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' "$PROJECT_YML" | grep -oE '[0-9]+' | head -1)"
-[ -n "$CUR_BUILD" ] || die "could not read CURRENT_PROJECT_VERSION from $PROJECT_YML"
-NEXT_BUILD=$((CUR_BUILD + 1))
-# BSD sed (macOS): -i '' for in-place; anchor on the key so we never touch the
-# $(CURRENT_PROJECT_VERSION) reference inside the info block.
-sed -i '' -E "s/^([[:space:]]*MARKETING_VERSION:).*/\1 $VERSION/"        "$PROJECT_YML"
-sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION:)[[:space:]]*[0-9]+.*/\1 $NEXT_BUILD/" "$PROJECT_YML"
-echo "    MARKETING_VERSION=$VERSION  CURRENT_PROJECT_VERSION=$CUR_BUILD -> $NEXT_BUILD"
-( cd "$ROOT/macos" && xcodegen generate >/dev/null )
-echo "    regenerated OLIV.xcodeproj"
-
-# --------------------------------------------------------------------------- #
-# 2. Rebuild the self-contained, hardened, signed bundle. build_app.sh owns the
-#    embedded runtime + per-binary-class entitlements + code signing; we just
-#    forward the identity. This is the artifact that goes into the dmg.
-# --------------------------------------------------------------------------- #
-log "2. Rebuild build/OLIV.app via build_app.sh"
-OLIV_SIGN_IDENTITY="$IDENTITY" bash "$SCRIPT_DIR/build_app.sh"
-[ -d "$APP" ] || die "build_app.sh produced no $APP"
-BUILT_SHORT="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || echo '?')"
-BUILT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Contents/Info.plist" 2>/dev/null || echo '?')"
-echo "    built app version: $BUILT_SHORT ($BUILT_BUILD)"
-[ "$BUILT_SHORT" = "$VERSION" ] || die "built app version '$BUILT_SHORT' != requested '$VERSION' (Info.plist mapping broken)."
-BUILT_API_URL="$(/usr/libexec/PlistBuddy -c 'Print OLIVDefaultAPIURL' "$APP/Contents/Info.plist" 2>/dev/null || true)"
-[ "$BUILT_API_URL" = "${OLIV_DEFAULT_API_URL:-}" ] || die "built default API URL '$BUILT_API_URL' != OLIV_DEFAULT_API_URL (Info.plist mapping broken)."
-echo "    default API URL: ${BUILT_API_URL:-none (users enter their own)}"
-
-# --------------------------------------------------------------------------- #
-# 3. Build the styled DMG with native Swift metadata and hdiutil.
-# --------------------------------------------------------------------------- #
-log "3. Create + sign dist/OLIV-$VERSION.dmg"
-mkdir -p "$DIST"
-DMG="$DIST/OLIV-$VERSION.dmg"
-bash "$SCRIPT_DIR/build_dmg.sh" "$APP" "$DMG" "OLIV $VERSION"
-[ -f "$DMG" ] || die "dmg creation produced no $DMG"
-# A dmg is a container, not executable code: sign it (no --options runtime).
-codesign --force -s "$IDENTITY" "$DMG"
-codesign --verify --verbose=1 "$DMG" 2>&1 | sed 's/^/    /' || true
-echo "    $(du -sh "$DMG" | cut -f1)   $DMG"
-
-# --------------------------------------------------------------------------- #
-# 4. Notarization — GATED on a stored notary profile. `notarytool history`
-#    succeeds only if `xcrun notarytool store-credentials oliv-notary ...` has
-#    been run (W5-T2). If so: submit the dmg, wait, staple the ticket to BOTH the
-#    dmg and the app, re-verify with Gatekeeper. If not: print the exact one-time
-#    setup and continue — the release is still a valid local/manual install.
-# --------------------------------------------------------------------------- #
-log "4. Notarize + staple (gated on notary credentials)"
-# Credential resolution, in order:
-#   1. OLIV_NOTARY_APPLE_ID + OLIV_NOTARY_TEAM_ID + OLIV_NOTARY_PASSWORD env vars
-#      (direct per-call creds; preferred when set, and they do not depend on
-#      the keychain profile below staying present)
-#   2. the '$NOTARY_PROFILE' keychain profile (the documented notarytool flow)
-NOTARY_ARGS=()
-if [ -n "${OLIV_NOTARY_APPLE_ID:-}" ] && [ -n "${OLIV_NOTARY_TEAM_ID:-}" ] && [ -n "${OLIV_NOTARY_PASSWORD:-}" ]; then
-  NOTARY_ARGS=(--apple-id "$OLIV_NOTARY_APPLE_ID" --team-id "$OLIV_NOTARY_TEAM_ID" --password "$OLIV_NOTARY_PASSWORD")
-elif xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
-  NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
-fi
-if [ "$IDENTITY" = "-" ]; then
-  warn "ad-hoc signed — cannot notarize. Skipping (local-only release)."
-elif [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
-  echo "    notary credentials found — submitting (this waits on Apple's service)..."
-  xcrun notarytool submit "$DMG" "${NOTARY_ARGS[@]}" --wait
-  echo "    stapling ticket to the dmg and the app..."
-  xcrun stapler staple "$DMG"
-  xcrun stapler staple "$APP"
-  echo "    re-verifying with Gatekeeper (should now be ACCEPTED):"
-  spctl -a -vv -t install "$DMG" 2>&1 | sed 's/^/    /' || true
-  codesign --verify --deep --strict --verbose=1 "$APP" 2>&1 | sed 's/^/    /' || true
-else
-  warn "no notary credentials (env OLIV_NOTARY_* or profile '$NOTARY_PROFILE') — dmg signed but NOT notarized."
-  warn "Gatekeeper will refuse it on other Macs until you do this ONCE (W5-T2):"
-  cat >&2 <<EOF
-
-    ---- one-time notarization setup (needs a paid Apple Developer account) ----
-    1. Enroll in the Apple Developer Program:      https://developer.apple.com/programs/
-    2. Create a "Developer ID Application" certificate in Certificates, IDs &
-       Profiles, download + double-click it into your login Keychain, then point
-       OLIV_SIGN_IDENTITY at it (e.g. "Developer ID Application: You (TEAMID)").
-    3. Make an app-specific password at https://appleid.apple.com (Sign-In & Security).
-    4. Store the notary credentials under the profile this script looks for:
-         xcrun notarytool store-credentials $NOTARY_PROFILE \\
-           --apple-id "you@example.com" \\
-           --team-id  "SRAQ34JPLS" \\
-           --password "xxxx-xxxx-xxxx-xxxx"   # the app-specific password
-    Re-run this script afterwards — step 4 will notarize + staple automatically.
-    ---------------------------------------------------------------------------
-EOF
-fi
-
-# --------------------------------------------------------------------------- #
-# 5. Sparkle appcast. Ensure the pinned Sparkle CLI tools are present (download +
-#    extract the release tarball, cached in build/cache), export the private
-#    EdDSA key from the Keychain WITHOUT a GUI prompt (only generate_keys — the
-#    tool that created it — can read it silently; sign_update/generate_appcast
-#    would otherwise pop a Keychain dialog and hang), then sign the dmg and
-#    (re)generate dist/appcast.xml. The key file is a mktemp, shredded on exit;
-#    the master key stays in the Keychain untouched.
-# --------------------------------------------------------------------------- #
-log "5. Sparkle: sign the dmg + (re)generate dist/appcast.xml"
-
-ensure_sparkle_tools() {
-  if [ -x "$SPARKLE_DIR/bin/generate_appcast" ] && [ -x "$SPARKLE_DIR/bin/sign_update" ]; then
-    return 0
+step "1. Before building"
+[ "$(uname -m)" = arm64 ] || die "a release is built on Apple Silicon"
+for tool in xcodegen jq rg xmllint; do command -v "$tool" >/dev/null || die "$tool is missing (brew install xcodegen ripgrep jq)"; done
+setting() { sed -n "s/^ *$1: *//p" "$PROJECT" | head -1; }
+if [ "$(setting MARKETING_VERSION)" != "$VERSION" ] || [ "$(setting CURRENT_PROJECT_VERSION)" != "$BUILD_NUMBER" ]; then
+  was="$(setting MARKETING_VERSION) ($(setting CURRENT_PROJECT_VERSION))"
+  if [ "$DRY" = 1 ]; then warn "macos/project.yml says $was, not $VERSION ($BUILD_NUMBER)"
+  else
+    sed -i '' -E "s/^( *MARKETING_VERSION:).*/\1 $VERSION/; s/^( *CURRENT_PROJECT_VERSION:) *[0-9].*/\1 $BUILD_NUMBER/" "$PROJECT"
+    die "macos/project.yml said $was. It now says $VERSION ($BUILD_NUMBER): commit it and run this again"
   fi
-  echo "    fetching Sparkle $SPARKLE_VER tools (cached under build/cache/)..."
-  mkdir -p "$CACHE"
-  [ -f "$SPARKLE_TARBALL" ] || curl -fSL --retry 3 -o "$SPARKLE_TARBALL" "$SPARKLE_URL"
-  rm -rf "$SPARKLE_DIR"; mkdir -p "$SPARKLE_DIR"
-  tar -xJf "$SPARKLE_TARBALL" -C "$SPARKLE_DIR"
-}
-ensure_sparkle_tools
-GEN_KEYS="$SPARKLE_DIR/bin/generate_keys"
-SIGN_UPDATE="$SPARKLE_DIR/bin/sign_update"
-GEN_APPCAST="$SPARKLE_DIR/bin/generate_appcast"
+fi
+[ -z "$(git -C "$ROOT" status --porcelain)" ] || need "there are uncommitted changes; a release is built from a commit"
+COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+bash "$SCRIPTS/release_notes.sh" "$VERSION" --html > "$WORK/notes.html" || die "CHANGELOG.md has no text for $VERSION"
+grep -qF "## [$VERSION] — $(date +%F)" "$ROOT/CHANGELOG.md" || warn "CHANGELOG.md does not give today as the date of $VERSION"
+SPARKLE="$(awk '$1 == "Sparkle:" {found = 1} found && $1 == "exactVersion:" {print $2; exit}' "$PROJECT")"
+[ -n "$SPARKLE" ] || die "no Sparkle version in macos/project.yml"
+PUBLIC_KEY="$(setting SUPublicEDKey)"
 
-# Export the private key silently (same-binary Keychain ACL). generate_keys -x
-# REFUSES to overwrite an existing file, so the target must NOT pre-exist — hence
-# a temp DIR + a filename inside it (not `mktemp`, which creates the file). If no
-# key exists at all, the developer hasn't run generate_keys yet — hard stop, since
-# Sparkle updates are unusable without a signature.
-KEYDIR="$(mktemp -d)"
-KEYFILE="$KEYDIR/ed25519.key"
-cleanup_key() { rm -rf "$KEYDIR" 2>/dev/null || true; }
-trap 'cleanup_key' EXIT
-if ! "$GEN_KEYS" -x "$KEYFILE" >/dev/null 2>&1 || [ ! -s "$KEYFILE" ]; then
-  die "no Sparkle EdDSA signing key in the Keychain. Generate one:
-       $GEN_KEYS
-     then put the printed SUPublicEDKey into macos/project.yml (info properties)."
+INSTALLED="$(curl -fsSL --max-time 30 "https://github.com/$REPO/releases/latest/download/appcast.xml" 2>/dev/null \
+  | xmllint --xpath "string(//*[local-name()='version'])" - 2>/dev/null || true)"
+[ -n "$INSTALLED" ] || { need "cannot read the published update feed"; INSTALLED=0; }
+[ "$(printf '%s\n%s\n' "$INSTALLED" "$BUILD_NUMBER" | sort -V | tail -1)" = "$BUILD_NUMBER" ] && [ "$INSTALLED" != "$BUILD_NUMBER" ] \
+  || need "build $BUILD_NUMBER is not above $INSTALLED, which is on GitHub: nobody would get the update"
+echo "    commit $COMMIT, Sparkle $SPARKLE, on GitHub now: build $INSTALLED"
+bash "$SCRIPTS/check_model_online.sh" || need "the model cannot be downloaded as the app expects"
+
+IDENTITY="${OLIV_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
+NOTARY=()
+if [[ "$IDENTITY" != "Developer ID Application"* ]]; then
+  need "no Developer ID Application certificate: Apple would refuse the app on other Macs"
+  IDENTITY="${IDENTITY:--}"
+elif [ "$DRY" = 0 ]; then
+  if [ -n "${OLIV_NOTARY_APPLE_ID:-}" ] && [ -n "${OLIV_NOTARY_TEAM_ID:-}" ] && [ -n "${OLIV_NOTARY_PASSWORD:-}" ]; then
+    NOTARY=(--apple-id "$OLIV_NOTARY_APPLE_ID" --team-id "$OLIV_NOTARY_TEAM_ID" --password "$OLIV_NOTARY_PASSWORD")
+  else NOTARY=(--keychain-profile "$NOTARY_PROFILE"); fi
+  xcrun notarytool history "${NOTARY[@]}" >/dev/null 2>&1 || die "no way to reach Apple's notary service (see the top of this script)"
 fi
 
-# Print the enclosure signature (satisfies 'sign the dmg with Sparkle').
-EDSIG="$("$SIGN_UPDATE" "$DMG" --ed-key-file "$KEYFILE")"
-echo "    sign_update: $EDSIG"
-
-# Release-notes stub for THIS version, pulled from CHANGELOG.md (falls back to
-# the Unreleased section), rendered to the .html file generate_appcast embeds
-# (it looks for <archive-basename>.html next to the archive).
-notes_body() {
-  awk -v ver="$VERSION" '
-    $0 ~ ("^## \\[" ver "\\]") {g=1; next}
-    g && /^## \[/ {exit}
-    g {print}
-  ' "$ROOT/CHANGELOG.md"
-  # fall back to Unreleased if the version section was empty
-}
-NOTES="$(notes_body)"
-if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
-  NOTES="$(awk '/^## \[Unreleased\]/{g=1;next} g&&/^## \[/{exit} g{print}' "$ROOT/CHANGELOG.md")"
+if [ -z "$APP" ]; then
+  step "2. Build the app"
+  # A release is built from this commit alone, not from parts of an earlier build.
+  [ -z "${OLIV_READY_HELPER:-}" ] || need "OLIV_READY_HELPER is a shortcut for test builds"
+  xcrun metal -v >/dev/null 2>&1 || die "the Metal compiler is missing: xcodebuild -downloadComponent MetalToolchain"
+  [ "$DRY" = 1 ] || rm -rf "${OLIV_DERIVED_DATA:-$BUILD/DerivedData}/Build" "${CARGO_TARGET_DIR:-$BUILD/rust-target}/release"
+  if [ "${#SERVER_OPTION[@]}" -gt 0 ] && [ -f "$ROOT/release.local.env" ]; then set -a; . "$ROOT/release.local.env"; set +a
+  else OLIV_DEFAULT_API_URL=""; fi
+  OLIV_DEFAULT_API_URL="${OLIV_DEFAULT_API_URL:-}"
+  [ -z "$OLIV_DEFAULT_API_URL" ] || [[ "$OLIV_DEFAULT_API_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]@]*)?$ ]] \
+    || die "OLIV_DEFAULT_API_URL must be an https:// address with a host"
+  export OLIV_DEFAULT_API_URL
+  # A dry run never touches the certificate.
+  [ "$DRY" = 0 ] || IDENTITY=-
+  (. "$SCRIPTS/release_flags.sh"; OLIV_SIGN_IDENTITY="$IDENTITY" bash "$SCRIPTS/build_app.sh")
+  APP="$BUILD/OLIV.app"
+else
+  step "2. Use the app at $APP"
+  ditto "$APP" "$WORK/OLIV.app"; APP="$WORK/OLIV.app"
 fi
-APPCAST_STAGE="$(mktemp -d)"
-trap 'cleanup_key; rm -rf "$APPCAST_STAGE"' EXIT
-cp "$DMG" "$APPCAST_STAGE/"
-# Render the CHANGELOG bullets to a simple <ul>. awk accumulates each bullet with
-# its wrapped continuation lines and flushes on the next bullet / at EOF, so the
-# multi-line entries in CHANGELOG.md don't produce stray tags.
-{
-  echo "<h2>OLIV $VERSION</h2>"
-  printf '%s\n' "$NOTES" | awk '
-    BEGIN { print "<ul>"; item="" }
-    /^[[:space:]]*[-*][[:space:]]+/ {
-      if (item != "") printf "  <li>%s</li>\n", item
-      line=$0; sub(/^[[:space:]]*[-*][[:space:]]+/,"",line); item=line; next
-    }
-    /[^[:space:]]/ { cont=$0; sub(/^[[:space:]]+/," ",cont); item=item cont; next }
-    END { if (item != "") printf "  <li>%s</li>\n", item; print "</ul>" }
-  ' | sed -E 's/\*\*([^*]+)\*\*/<b>\1<\/b>/g'   # Sparkle renders HTML, not Markdown
-} > "$APPCAST_STAGE/OLIV-$VERSION.html"
 
-# Generate the appcast for JUST this release. Enclosure URLs use the versioned
-# GitHub tag path (stable per release); the FEED itself is served from the
-# latest release via SUFeedURL (…/releases/latest/download/appcast.xml).
-"$GEN_APPCAST" "$APPCAST_STAGE" \
-  --ed-key-file "$KEYFILE" \
-  --download-url-prefix "https://github.com/$GITHUB_OWNER/oliv/releases/download/v$VERSION/" \
-  --link "https://github.com/$GITHUB_OWNER/oliv" >/dev/null
-[ -f "$APPCAST_STAGE/appcast.xml" ] || die "generate_appcast produced no appcast.xml"
-cp "$APPCAST_STAGE/appcast.xml" "$DIST/appcast.xml"
-# Validate it's well-formed XML and carries the EdDSA signature.
-xmllint --noout "$DIST/appcast.xml" 2>/dev/null || die "generated appcast.xml is not well-formed XML."
-grep -q 'edSignature' "$DIST/appcast.xml" || die "appcast.xml is missing the EdDSA signature."
-echo "    wrote $DIST/appcast.xml (well-formed, EdDSA-signed)"
+step "3. Check the app"
+CHECK=(--version "$VERSION" --build "$BUILD_NUMBER" ${SERVER_OPTION[@]+"${SERVER_OPTION[@]}"})
+[ "$DRY" = 0 ] || CHECK+=(--draft-model --unsigned)
+bash "$SCRIPTS/check_bundle.sh" "$APP" "${CHECK[@]}" || need "the app is not fit to publish"
 
-# --------------------------------------------------------------------------- #
-# 6. Hand-off. Print (do NOT run) the GitHub release command — no remote exists
-#    yet (W5-T2). Sparkle needs BOTH assets publicly downloadable at the tag.
-# --------------------------------------------------------------------------- #
-NOTES_FILE="$DIST/RELEASE_NOTES_$VERSION.md"
-{ echo "# OLIV $VERSION"; echo; printf '%s\n' "$NOTES"; } > "$NOTES_FILE"
+# Apple's answer decides; notarytool itself exits 0 when the answer is no.
+notarize() {
+  local answer="$WORK/notary.json"
+  xcrun notarytool submit "$1" "${NOTARY[@]}" --wait --output-format json > "$answer"
+  if [ "$(jq -r .status "$answer")" != Accepted ]; then
+    xcrun notarytool log "$(jq -r .id "$answer")" "${NOTARY[@]}" >&2 || true
+    die "Apple did not accept $(basename "$1"): $(jq -r .status "$answer")"
+  fi
+}
+if [ "$DRY" = 0 ]; then
+  step "4. Notarize the app"
+  # The app gets its own ticket: a copy that Sparkle installs, or one taken
+  # out of the disk image, then opens on a Mac without internet too.
+  ditto -c -k --keepParent "$APP" "$WORK/OLIV.zip"
+  notarize "$WORK/OLIV.zip"
+  xcrun stapler staple -q "$APP"
+else step "4. Notarize the app: left out in a dry run"; fi
 
-log "DONE — release $VERSION staged"
-cp "$DMG" "$DIST/OLIV.dmg"   # stable-name alias -> latest/download/OLIV.dmg stays valid forever
-echo "    dist/OLIV-$VERSION.dmg (+ OLIV.dmg alias)"
-echo "    dist/appcast.xml"
-echo "    dist/RELEASE_NOTES_$VERSION.md"
-echo
-echo "    Publish (only once the GitHub repo exists + OLIV_GITHUB_OWNER is set):"
-echo
-echo "      gh release create --repo $GITHUB_OWNER/oliv v$VERSION \\"
-echo "        \"$DIST/OLIV-$VERSION.dmg\" \\"
-echo "        \"$DIST/OLIV.dmg\" \\"
-echo "        \"$DIST/appcast.xml\" \\"
-echo "        --title \"OLIV $VERSION\" \\"
-echo "        --notes-file \"$NOTES_FILE\""
-echo
-echo "    (NOT run automatically — no git remote yet. The appcast's enclosure URL"
-echo "     points at the v$VERSION tag assets, so publish the dmg under that tag.)"
+step "5. Make the disk image"
+mkdir -p "$DIST"; DMG="$DIST/OLIV-$VERSION.dmg"; rm -f "$DMG" "$DIST/OLIV.dmg" "$DIST/appcast.xml"
+bash "$SCRIPTS/build_dmg.sh" "$APP" "$DMG" "OLIV $VERSION"
+if [ "$IDENTITY" != - ] && [ "$DRY" = 0 ]; then
+  codesign --force --timestamp -s "$IDENTITY" "$DMG"
+  notarize "$DMG"
+  xcrun stapler staple -q "$DMG"
+  xcrun stapler validate -q "$DMG"
+  spctl -a -vv -t open --context context:primary-signature "$DMG" || die "Gatekeeper does not accept the disk image"
+fi
+
+step "6. Check what is inside the disk image"
+hdiutil attach "$DMG" -readonly -nobrowse -noautoopen -plist > "$WORK/image.plist" 2>/dev/null
+MOUNT="$(xmllint --xpath "string(//key[.='mount-point']/following-sibling::string[1])" "$WORK/image.plist" 2>/dev/null)"
+[ "$(readlink "$MOUNT/Applications")" = /Applications ] || die "no link to Applications in the disk image"
+bash "$SCRIPTS/check_bundle.sh" "$MOUNT/OLIV.app" "${CHECK[@]}" >/dev/null || need "the app in the disk image is not fit to publish"
+hash_of() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+[ "$(hash_of "$MOUNT/OLIV.app")" = "$(hash_of "$APP")" ] || die "the app in the disk image is not the one that was built"
+if [ "$DRY" = 0 ]; then
+  xcrun stapler validate -q "$MOUNT/OLIV.app"
+  spctl -a -vv -t exec "$MOUNT/OLIV.app" || die "Gatekeeper does not accept the app"
+fi
+hdiutil detach "$MOUNT" >/dev/null 2>&1 && MOUNT=""
+
+step "7. Make the update feed"
+TOOLS="$BUILD/cache/sparkle-$SPARKLE"
+if [ ! -x "$TOOLS/bin/generate_appcast" ]; then
+  mkdir -p "$TOOLS"
+  curl -fSL --retry 3 -o "$WORK/sparkle.tar.xz" "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE/Sparkle-$SPARKLE.tar.xz"
+  tar -xJf "$WORK/sparkle.tar.xz" -C "$TOOLS"
+fi
+if [ "$DRY" = 1 ]; then
+  head -c 32 /dev/urandom | base64 > "$KEYS/key"; CHECK_KEY=-
+  warn "signed with a throwaway key: no installed OLIV accepts this feed"
+else
+  # generate_keys made the key, so it may read it without a keychain question.
+  # The copy lives in a private folder of this user until the script ends.
+  "$TOOLS/bin/generate_keys" -x "$KEYS/key" >/dev/null 2>&1 && [ -s "$KEYS/key" ] || die "the Sparkle signing key is not in this keychain"
+  CHECK_KEY="$PUBLIC_KEY"
+fi
+mkdir "$WORK/feed"; cp "$DMG" "$WORK/feed/"; cp "$WORK/notes.html" "$WORK/feed/OLIV-$VERSION.html"
+"$TOOLS/bin/generate_appcast" "$WORK/feed" --ed-key-file "$KEYS/key" --link "https://github.com/$REPO" \
+  --download-url-prefix "https://github.com/$REPO/releases/download/v$VERSION/"
+rm -f "$KEYS/key"
+cp "$WORK/feed/appcast.xml" "$DIST/appcast.xml"
+swift "$SCRIPTS/check_appcast.swift" "$DIST/appcast.xml" "$DMG" "$CHECK_KEY" "$VERSION" "$BUILD_NUMBER" "$INSTALLED" || need "the update feed is wrong"
+
+step "8. Write it down"
+cp "$DMG" "$DIST/OLIV.dmg"
+SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"; SIZE="$(stat -f %z "$DMG")"
+bash "$SCRIPTS/release_notes.sh" "$VERSION" --github "$SHA" > "$DIST/RELEASE_NOTES_$VERSION.md"
+{ echo "OLIV $VERSION ($BUILD_NUMBER)$([ "$DRY" = 0 ] || echo ' DRY RUN, not for publishing')"
+  echo "commit  $COMMIT"; echo "size    $SIZE bytes"; echo "sha256  $SHA"
+  echo "cdhash  $(hash_of "$APP")"; echo "model   $(jq -r '"\(.repo) at \(.revision)"' "$ROOT/models/oliv-x1.json")"; } | tee "$DIST/BUILD-INFO.txt"
+if [ "$DRY" = 1 ]; then printf '\nDry run finished. dist/dry-run/ holds test files: do not publish them.\n'; exit 0; fi
+cat <<EOF
+
+Ready in dist/. First try dist/OLIV-$VERSION.dmg on another Mac. Then:
+  bash scripts/stamp_release.sh $VERSION dist/OLIV-$VERSION.dmg     # website and citation: commit the result
+  gh release create v$VERSION --repo $REPO --draft --target $COMMIT --title "OLIV $VERSION" \\
+    --notes-file dist/RELEASE_NOTES_$VERSION.md dist/OLIV-$VERSION.dmg dist/OLIV.dmg dist/appcast.xml
+The draft needs $COMMIT to be on GitHub, on any branch. Once it is on main:
+  gh release edit v$VERSION --repo $REPO --draft=false --latest
+  bash scripts/check_published.sh $VERSION dist/OLIV-$VERSION.dmg
+EOF
