@@ -36,6 +36,12 @@ polisher/ and hearing/
   converted to MLX and reduced to 4 bits. The audio encoder was moved to a file
   of its own, and the image encoder was left out.
 
+iphone/
+  The same models as in speech/, polisher/ and hearing/, with the same notices.
+
+  Changes: converted from the trained weights to Core ML (speech, 8 bits) and
+  to GGUF for llama.cpp (polisher.gguf, 4 bits; ears.gguf, 8 bits).
+
 
 2. MODELS USED TO PREPARE TRAINING DATA (not included)
 ------------------------------------------------------

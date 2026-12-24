@@ -44,6 +44,8 @@ It works in two steps. A speech model writes a first draft. A small language mod
 
 The ten model files total 4,003,594,557 bytes. All weights are MLX safetensors.
 
+`iphone/` holds the same model a second time, in the formats of OLIV's iPhone app: the speech model for Core ML (8-bit), and the polisher and its hearing as GGUF for llama.cpp (4-bit and 8-bit). It has 15 files, 4,034,472,351 bytes. On a Mac or a server you do not need it. The licence and the credits below cover it as well.
+
 ## How to use it
 
 **In the OLIV app.** OLIV 0.3.0 or later for macOS 14 or later on Apple Silicon downloads the model for you and checks every file.
@@ -51,7 +53,7 @@ The ten model files total 4,003,594,557 bytes. All weights are MLX safetensors.
 **In your own software or on your own server.** Download the files:
 
 ```bash
-hf download chayapats/oliv-x1 --local-dir oliv-x1
+hf download chayapats/oliv-x1 --local-dir oliv-x1 --exclude "iphone/*"
 ```
 
 - `speech/` is a Whisper model in the format of [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper). Its `config.json` has one extra key, `shortest_window`, that OLIV uses: this model was also trained on audio windows shorter than Whisper's usual 30 seconds, down to that many seconds. mlx-whisper 0.4.3 stops at a key it does not know, so delete that line first.
