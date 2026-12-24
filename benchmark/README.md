@@ -7,10 +7,10 @@
 
 # Native OLIV benchmarks
 
-**The numbers on the OLIV site come from this CLI, and you can run it on your own recordings.**<br>
-Rust + native MLX, the same pipeline the app ships. No Python, no Torch, no pip.
+**Measurements of OLIV 0.2.2 and earlier, made with a CLI you can run on your own recordings.**<br>
+OLIV 0.3.0 uses another model, OLIV X1, and is not measured here. No Python, no Torch, no pip.
 
-[Interactive results](https://chayapats.github.io/oliv/) · [OLIV vs Wispr Flow](https://chayapats.github.io/oliv/oliv-vs-wispr.html) · [Thai ContextASR Bench](contextasr.md) · [Apple dictation vs OLIV](dictation-transcriber.md) · [Typhoon on ANE / Apple cleanup](ane-foundation-models.md) · [Main README](../README.md)
+[OLIV vs Wispr Flow](https://chayapats.github.io/oliv/oliv-vs-wispr.html) · [Thai ContextASR Bench](contextasr.md) · [Apple dictation vs OLIV](dictation-transcriber.md) · [Typhoon on ANE / Apple cleanup](ane-foundation-models.md) · [Main README](../README.md)
 
 </div>
 
@@ -59,8 +59,8 @@ virtual environment, Torch or pip packages are required.
 
 ```sh
 bash scripts/build_dev.sh
-HF_HUB_OFFLINE=1 build/native-tools/oliv-dev eval \
-  --manifest data/manifest_all.jsonl --engine typhoon-turbo-mlx \
+build/native-tools/oliv-dev eval \
+  --manifest data/manifest_all.jsonl \
   --out benchmark/eval_results/ship_main.json
 build/native-tools/oliv-dev score --input benchmark/eval_results/ship_main.json \
   --out benchmark/eval_results/rescored.json
@@ -70,10 +70,11 @@ build/native-tools/oliv-dev report --input benchmark/eval_results/ship_main.json
 ```
 
 Run from the repository root. Use `--help` for each command. `ffmpeg` is needed
-for file normalization. Explicitly download the dictation models with the app
-before offline runs. `--runtime-dir` can point to the installed app's
-`Contents/Resources/oliv-runtime/bin` directory. `HF_HOME` overrides the normal
-app model cache. LaBSE requires a local snapshot containing `config.json`,
+for file normalization. The tool reads the model the app downloaded; the variables
+in the helper's [UPSTREAM.md](../macos/OLIVInference/UPSTREAM.md) name other folders.
+The results above are of the engines before OLIV X1: check out the tag `v0.2.2` to
+repeat them. `--runtime-dir` can point to the installed app's
+`Contents/Resources/oliv-runtime/bin` directory. LaBSE requires a local snapshot containing `config.json`,
 `tokenizer.json` and `model.safetensors`; the CLI never downloads it implicitly.
 
 Evaluation retains `fl` filler removal, `fm` formatting commands and `vb`

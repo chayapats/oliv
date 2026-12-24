@@ -116,26 +116,22 @@ Developer controls (these do not add model choices to the app):
 
 - `OLIV_CLEANUP_IDLE_SECONDS`: idle timeout, default 30; 0 disables idle eviction.
   Memory-pressure trimming remains active. Invalid values use the default.
-- `OLIV_CLEANUP_REPOSITORY`: an already cached cleanup-model repository.
-- `OLIV_CLEANUP_MODEL_DIRECTORY`: a local experimental checkpoint; takes
-  precedence over the repository when loading cleanup.
+- `OLIV_CLEANUP_MODEL_DIRECTORY`: the folder of the cleanup model.
 - Helper JSONL `memory_status`: residency, active users and MLX allocation bytes.
 - Helper JSONL `llm_trim`: request eviction; active work finishes first.
 
-With the model already downloaded, run the optional integration check:
+With `OLIV_CLEANUP_MODEL_DIRECTORY` set, run the optional integration check:
 `swift scripts/test_cleanup_residency.swift build/native-runtime`.
 It uses public fixture text and a three-second test timeout, checks stale timer
 invalidation, deferred eviction, reload and actual MLX allocation release.
 
 ## Hybrid encoder experiment
 
-`OLIV_WHISPER_ANE_ENCODER=/absolute/path/AudioEncoder.mlmodelc` loads a fixed
-30-second Core ML encoder with CPU + ANE preference and omits the MLX encoder's
-parameters. Native mel computation, decoder, language detection, token sampling,
-fallback, prompts and Rust guards are retained. The output bridge respects
-Core ML strides. This experiment rejects short-window live previews and is
-not exposed as a shipping engine. Device tracing and held-out validation are
-required before promoting it.
+Until 0.2.2 the helper could load a fixed 30-second Core ML encoder with CPU +
+ANE preference in place of the MLX encoder. Native mel computation, decoder,
+language detection, token sampling, fallback, prompts and Rust guards were
+retained. The experiment had no short-window live previews, was never a shipping
+engine, and its code is gone since 0.3.0.
 
 ## Stateful and Core AI experiments
 

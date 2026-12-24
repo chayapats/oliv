@@ -18,22 +18,22 @@ body:
     id: mode
     attributes:
       label: Mode
-      description: Dictation, Command mode or translation, and what came of it.
+      description: Dictation, or Thai typed as English, and what came of it.
     validations:
       required: false
   - type: textarea
     id: instruction
     attributes:
       label: Instruction (heard)
-      description: Command mode only. What OLIV heard you ask for, after cleanup.
+      description: Leave this blank. The app fills it in when it has something to put here.
       render: text
     validations:
       required: false
   - type: textarea
     id: source
     attributes:
-      label: Selected text, or the Thai that was translated
-      description: Command mode, the text you selected. Translation, the Thai transcript that was translated (after cleanup). Leave blank for dictation.
+      label: The Thai that was translated
+      description: What OLIV heard in Thai before it typed English. Leave blank for dictation.
       render: text
     validations:
       required: false
@@ -41,7 +41,7 @@ body:
     id: typed
     attributes:
       label: What OLIV typed
-      description: The finished text exactly as it was pasted; for Command mode or translation, the result. Leave blank if OLIV typed nothing.
+      description: The finished text exactly as it was pasted; for a translation, the English. Leave blank if OLIV typed nothing.
       render: text
     validations:
       required: false
@@ -49,7 +49,7 @@ body:
     id: raw
     attributes:
       label: Raw transcript
-      description: What speech-to-text heard, before cleanup and formatting (in Command mode, the spoken instruction). Leave blank if you don't have it.
+      description: What OLIV heard first, before it tidied the text. Leave blank if you don't have it.
       render: text
     validations:
       required: false
@@ -65,21 +65,21 @@ body:
     id: engine
     attributes:
       label: Engine
-      description: Speech-to-text engine, e.g. "On-device · Typhoon" or "OLIV API".
+      description: What turned your speech into text, e.g. "On-device · OLIV X1" or "Server · OLIV API".
     validations:
       required: false
   - type: input
     id: cleanup
     attributes:
       label: Cleanup
-      description: Whether cleanup was on, and whether the language model ran (in Command mode, on the instruction).
+      description: Whether tidying was on, and whether it changed the text.
     validations:
       required: false
   - type: input
     id: app-version
     attributes:
       label: App version and build
-      placeholder: "OLIV 0.2.2 (build 19) · Mac"
+      placeholder: "OLIV 0.3.0 (build 23) · Mac"
     validations:
       required: false
   - type: input

@@ -84,7 +84,7 @@ benchmark/data/speakers/
 ## Scoring speakers
 
 ```sh
-HF_HUB_OFFLINE=1 build/native-tools/oliv-dev speakers score \
+build/native-tools/oliv-dev speakers score \
   --model-dir /path/to/LaBSE/snapshot
 ```
 
@@ -145,7 +145,7 @@ GigaSpeech2 and the Thai ContextASR Bench are non-commercial and not used here.
 
 ```sh
 bash scripts/fetch_fleurs_th.sh               # ~0.6 GB, pinned revision, sha256-checked
-HF_HUB_OFFLINE=1 build/native-tools/oliv-dev speakers fleurs \
+build/native-tools/oliv-dev speakers fleurs \
   --model-dir /path/to/LaBSE/snapshot --sentences 80
 ```
 

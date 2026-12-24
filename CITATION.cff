@@ -8,12 +8,12 @@ authors:
 repository-code: https://github.com/chayapats/oliv
 url: https://chayapats.github.io/oliv/
 license: MIT
-version: 0.2.2
-date-released: "2026-10-28"
+version: 0.3.0
+date-released: "2026-12-24"
 abstract: >-
-  Fully-local Thai + English push-to-talk dictation for macOS.
-  Offline speech-to-text that restores English tech terms from
-  Thai STT. Apple Silicon, MIT.
+  Voice typing for macOS, for people who mix Thai and English.
+  Hold a key, speak, and the text appears in the app in use.
+  Runs on the Mac itself. Apple Silicon, MIT.
 keywords:
   - speech-to-text
   - dictation

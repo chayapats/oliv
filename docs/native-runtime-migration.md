@@ -1,8 +1,8 @@
 # Python-free Mac runtime
 
-OLIV now uses a Rust text/API core shared with the server (`server/`) and the
+OLIV now uses a Rust text core shared with the server (`server/`) and the
 Linux/Windows client (`desktop/`), and native MLX Swift inference for Whisper and Gemma. Swift continues to own microphone,
-hotkeys, settings, Keychain and paste. Neither the app nor `build_app.sh` needs
+hotkeys, settings, Keychain, paste and every connection to a server. Neither the app nor `build_app.sh` needs
 Python. The subsequent developer-tool migration also removes Python from
 benchmarks, test fixtures and DMG packaging; see [developer tooling](native-developer-tools.md).
 
@@ -10,22 +10,18 @@ benchmarks, test fixtures and DMG packaging; see [developer tooling](native-deve
 
 - `rust/crates/oliv-text`: deterministic Thai/English cleanup, dictionary,
   vocabulary, guardrails, fillers, formatting commands and audio gates.
-- `rust/crates/oliv-transport`: WAV encoding, OLIV API and opt-in Groq requests;
-  platform certificate trust, bounded replies, no redirects or automatic replay.
 - `rust/crates/oliv-sidecar`: private JSON stdio, lazy model helper, bounded stage
-  deadlines, progress forwarding and process recovery. API requests run as
-  cancellable transactions without initializing local models.
+  deadlines, progress forwarding and process recovery. It has no network code.
 - `rust/crates/oliv-tokenizer`: Hugging Face tokenization through a C header and
   owning Swift wrapper. Gemma chat-template tokens are rebuilt with the Rust
   tokenizer to preserve its byte-fallback and pretokenization behavior.
-- `macos/OLIVInference`: native MLX models, offline HF cache loading and explicit
-  model downloads. Whisper retains timestamp seek/context, precise attention,
-  confidence-based English re-decode and temperature fallback. Legacy NPZ
-  checkpoints load through macOS unzip and MLX's NPY reader.
+- `macos/OLIVInference`: native MLX models, read from the folders the app names;
+  it makes no network connection. The speech model retains timestamp
+  seek/context, precise attention and temperature fallback. See its
+  [UPSTREAM.md](../macos/OLIVInference/UPSTREAM.md).
 
-Model weights remain in the existing HF cache, outside the app. The supported
-local engines are Typhoon Turbo, Pathumma MLX and Whisper large-v3. The Gemma
-model and text prompt remain the E2B/V2 configuration. Greedy output can differ
+Model weights stay outside the app, which downloads and checks them. Since 0.3.0
+there is one model, OLIV X1; the measurements below are of the engines before it. Greedy output can differ
 at numerical ties between native and Python kernels; word-for-word identity is
 not promised. Failed cleanup retains deterministic corrections and text.
 
@@ -82,7 +78,7 @@ ships dependency notices. No JIT entitlement is needed by the native helpers.
 ```sh
 bash scripts/test.sh
 bash scripts/build_dev.sh
-HF_HUB_OFFLINE=1 build/native-tools/oliv-dev eval \
+build/native-tools/oliv-dev eval \
   --manifest data/manifest_all.jsonl \
   --out benchmark/eval_results/native-main.json
 ```

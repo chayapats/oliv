@@ -1,74 +1,67 @@
 # Changelog
 
-All notable user-facing changes to OLIV. The format loosely follows
-[Keep a Changelog](https://keepachangelog.com/). `scripts/release.sh X.Y.Z` pulls
-the matching `## [X.Y.Z]` section (falling back to `## [Unreleased]`) into the
-Sparkle appcast's release notes, so keep entries short and end-user readable.
+What changed in OLIV, for the people who use it. The format loosely follows
+[Keep a Changelog](https://keepachangelog.com/). `scripts/release.sh` puts the
+section of the version it builds into the update window and on the release page,
+so keep entries short and free of jargon. Headings, bullets, **bold**, links and
+`code` work there. New entries go under `## [Unreleased]`.
 
 ## [Unreleased]
-- **Report a wrong result.** On the Mac, choose **Recent… ▸ Report a Wrong
-  Result**; on iPhone, use the button under a result or in History. You see
-  and edit the report first, then it opens as a prefilled GitHub issue in your
-  browser. Issues are public, so remove anything private; OLIV sends nothing
-  itself and never attaches audio. A report about a Command mode edit or a
-  translation also shows the text you selected and what you asked for. On
-  iPhone, a recording that failed to send can now be shared from its card.
-- **Volume no longer stays low when headphones connect or disconnect while you
-  dictate.** With "Lower other audio while dictating" on, AirPods or other
-  headphones that drop out mid-dictation get your volume back as soon as they
-  reconnect, and your speakers get theirs back as soon as headphones take over.
-- **Cleanup leaves your Thai alone.** While restoring English words, OLIV no
-  longer turns a misheard name into unrelated Thai words, changes a number, or
-  spells Thai names like ณัฐพงศ์ in English letters. Letters from other
-  alphabets (Korean, Lao, Russian, …) no longer appear in your text.
-- **The same through the OLIV API.** Dictation on iPhone, and with the OLIV API
-  engine on Mac, Linux and Windows, gets these cleanup fixes too once the
-  server is updated.
-- **Command mode: edit selected text by voice.** Select text in any app, hold
-  the Command mode shortcut and say what to change: "ทำให้สุภาพขึ้น", "สั้นลง",
-  "สรุปเป็น bullet", "แก้คำผิด" or "เขียนเป็นอีเมล". OLIV replaces the
-  selection, and your undo shortcut puts the original back. If OLIV isn't sure
-  about an edit, your text stays as it was, and if you select something else
-  while it works, the edit waits on the clipboard. It runs on your Mac, and
-  never in verbatim apps or password managers. Off by default: Settings ›
-  Voice editing.
-- **Speak Thai, type English.** Set your secondary push-to-talk shortcut, or
-  apps you choose, to translate: speak Thai, with English mixed in as usual,
-  and OLIV pastes natural English. Names, product names and code terms stay as
-  they are, and the recording pill shows "Thai → English" while it's on. Off
-  by default.
-- **OLIV speaks Thai.** On a Mac set to Thai, the menu, Settings, the setup
-  window, recording notices and error messages are in Thai, with the same
-  words as the iPhone app. Macs set to other languages keep English.
-- **Spell names that are on screen.** Optional, off by default (Settings ›
-  Text cleanup). When you start dictating, OLIV reads the window you're typing
-  into and spells the names and terms it shows, such as a coworker in a chat or
-  a customer in an email, without adding them to your Dictionary. The text stays
-  in memory on your Mac for that one dictation and is never saved or sent.
-  Password fields, password managers and verbatim apps are skipped, and your
-  Dictionary always wins. On a public Thai benchmark, names shown on screen
-  were recognized 57% of the time instead of 43%, and a screen full of
-  unrelated names changed about 1 in 2,000 dictations for the worse. Works with
-  on-device text processing, not yet with the OLIV API engine.
-- **See your words while you speak.** While you hold the key, the recording
-  indicator shows what OLIV has heard so far, updated a few times a second, so
-  you know early if it misheard. Words that have stopped changing are solid and
-  the newest ones dimmer, and English terms, your Dictionary words and numbers
-  already look the way they'll be typed. It's a quick on-device preview: the
-  text OLIV types still comes from the full pass after you let go, just as fast
-  as before. On-device engines only; a slower Mac updates it less often, and
-  turns it off if it can't keep up. Turn it off in Settings › General.
-- **Corrections that lead into each other apply once.** With rules like
-  `foo → docker` and `docker → X`, a word OLIV already corrected is no longer
-  corrected again after the cleanup model changes its capitals or spacing.
-- **The recording indicator shows on every desktop.** After any app left full
-  screen, the indicator and its notices could appear on one desktop only;
-  dictation still worked, with nothing on screen. It now comes to the desktop
-  you're on.
-- **OLIV rests between dictations.** The hidden recording indicator kept
-  animating after each dictation, using about 10% of a CPU core until the next
-  one. It now uses none. While you hold the key, the waveform moves as smoothly
-  as before for about a fifth of the processor time.
+
+## [0.3.0] — 2026-12-24
+
+**สวัสดี!** OLIV มี OLIV X1 ของตัวเองแล้ว และทุกอย่างอยู่ในหน้าต่างเดียว
+หลังอัปเดตต้องโหลดเพิ่ม 4.0 GB ครั้งเดียวก่อนถึงจะพิมพ์ได้ เลือกตอนเน็ตดี ๆ นะ
+ส่วนคำที่สอนไว้และการตั้งค่าเดิมยังอยู่ครบ อยากได้หน้าต่างภาษาไทย กด **ไทย** เหนือตัวมะกอก
+
+**Hello!** OLIV now listens with its very own **OLIV X1**, and everything is in
+one window.
+
+### Before you update
+
+- **One download of 4.0 GB, one time only.** OLIV can't type on your Mac until
+  it's there, so pick a moment with good internet and about 5 GB of free space.
+  If the internet drops, it picks up where it left off.
+- **Your words, keys and settings stay.** The Dictionary is now called My words.
+- **Groq and the list of speech engines are gone.** OLIV X1 does it all on your
+  Mac, and no sound goes to Groq any more. If you saved a Groq key, it's still
+  in Keychain Access: search for `com.oliv.app` and delete `groq-api-key`.
+- **Older files can go.** Once OLIV X1 is there, remove them in Settings ›
+  Advanced. If they take the room it needs, OLIV offers to remove them first.
+
+### New
+
+- **OLIV X1.** Made for Thai mixed with English. Nothing to choose or set up.
+- **One window.** Home shows if OLIV is ready, what's missing, and your last 10
+  texts until you quit.
+- **English or Thai.** OLIV opens in English. Click **ไทย** above the olive when
+  it first opens, or later at the bottom left of the window.
+- **Fix a word once.** Press Fix a word next to a recent text, and OLIV remembers
+  it for next time.
+- **Speak Thai, type English.** Switch it on in Voice commands and hold the
+  second key it shows you.
+- **See your words while you speak,** in the small bar on the screen.
+- **Names on your screen, spelled right.** Off at first, in Settings › Advanced.
+  OLIV looks at the window you're typing in while you speak. It saves and sends
+  nothing.
+- **Report a wrong text** in Settings › Advanced. You see and edit everything
+  before it goes to GitHub, and it never includes sound.
+- **Have an OLIV API server?** OLIV tests it before using it. If it can't be
+  reached, your recording is kept until you quit, so you can try again.
+
+### Better
+
+- The last word is no longer cut off when you let go a little early.
+- Long dictations are typed whole, and much sooner.
+- A phrase that gets lost while the text is tidied is put back.
+- Short Thai sentences are no longer turned into English.
+- "วันที่สามสิบเอ็ด" is the 31st, and "มีสองข้อ ข้อแรก" keeps both words.
+- When OLIV isn't sure of an amount or a name, it stays as you said it:
+  "2 หมื่นห้า" no longer becomes "2 15000", and บางแสน stays บางแสน.
+- The small bar appears on the desktop you're on, also after an app was full
+  screen, and no longer keeps your Mac busy while it's hidden.
+- Your volume comes back when headphones connect or disconnect while you speak.
+- The details you copy for support no longer contain your account name.
 
 ## [0.2.2] — 2026-10-28
 - **Your Dictionary understands Thai spellings.** Thai names and terms in your

@@ -10,16 +10,16 @@ body:
   - type: textarea
     id: what
     attributes:
-      label: What happened
-      description: What you did, what you expected, what you got.
+      label: What happened / เกิดอะไรขึ้น
+      description: What you did, what you expected, what you got. / ทำอะไรอยู่ คิดว่าจะได้อะไร แล้วได้อะไร
     validations:
       required: true
   - type: input
     id: oliv-version
     attributes:
       label: OLIV version
-      description: Settings, About, or the GitHub release you installed (e.g. 0.2.0).
-      placeholder: "0.2.0"
+      description: At the bottom of Settings › Advanced. / ดูได้ล่างสุดของ การตั้งค่า › ขั้นสูง
+      placeholder: "0.3.0"
     validations:
       required: true
   - type: input
@@ -30,27 +30,25 @@ body:
     validations:
       required: true
   - type: dropdown
-    id: engine
+    id: place
     attributes:
-      label: STT engine
+      label: Where OLIV X1 runs (Settings) / ให้ OLIV X1 ทำงานที่ไหน (การตั้งค่า)
       options:
-        - Typhoon turbo (default, local)
-        - Pathumma (local)
-        - Whisper large-v3 (local)
-        - Groq cloud (opt-in)
-        - Not sure
+        - This Mac / Mac เครื่องนี้
+        - A server / เซิร์ฟเวอร์
+        - Not sure / ไม่แน่ใจ
     validations:
       required: true
   - type: textarea
     id: diagnostics
     attributes:
-      label: Copy Diagnostics
-      description: Menu-bar olive → Copy Diagnostics. Paste the plain text here. It should not include transcripts or your API key.
+      label: Details for support / ข้อมูลสำหรับทีมช่วยเหลือ
+      description: Settings › Advanced › Help, then Copy. It has your version and settings, not your texts, words or keys. / การตั้งค่า › ขั้นสูง › ช่วยเหลือ แล้วกดคัดลอก ในนั้นมีเวอร์ชันและการตั้งค่า ไม่มีข้อความ คำ หรือคีย์ของคุณ
       render: text
     validations:
       required: false
   - type: textarea
     id: extra
     attributes:
-      label: Anything else
-      description: Screenshots of the HUD/Settings are useful. Do not attach voice recordings unless a maintainer asks, and never in a public issue if they contain secrets.
+      label: Anything else / อื่น ๆ
+      description: A screenshot helps. Do not attach voice recordings unless a maintainer asks, and never in a public issue if they contain secrets.

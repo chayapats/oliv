@@ -9,6 +9,17 @@ from maintained source, tests, benchmarks and release packaging.
   no system trust changes or credentials are needed.
 - Rust `oliv-dev` evaluates the shipped workers, scores Thai WER/CER and keyword
   recall, produces local HTML reports and drives native semantic scoring.
+  `oliv-dev long` decodes long recordings several times and dictates them
+  through the sidecar: the text must be the same every time, end with the
+  reference's closing words, miss no stretch of the reference and come back
+  at all. `oliv-dev flow-score` scores
+  a cleanup that rewrites a dictation against the text the speaker meant:
+  close to it, with the same numbers and no added word. `oliv-dev smart`
+  dictates each recording of a manifest without and with Smart mode, the
+  second time from the first run's transcript, and writes both texts, why
+  Smart mode kept or refused its answer, and the time it added; a manifest
+  line with `raw` replays that transcript instead of recognising the
+  recording again. Its output is what `flow-score --outputs` reads.
 - Swift `oliv-semantic` uses MLX BERT with cached LaBSE safetensors and Rust
   WordPiece tokenization. It is kept outside the application bundle.
 - Swift `oliv-dmg` writes Finder layout metadata with pinned MIT-licensed
@@ -39,17 +50,7 @@ Build tools with `bash scripts/build_dev.sh`, run model-free tests with
 `bash scripts/build_dmg.sh build/OLIV.app dist/OLIV-local.dmg 'OLIV local'`.
 For benchmark details see [../benchmark/README.md](../benchmark/README.md).
 
-Tests do not need downloaded models. To keep model-state UI tests from scanning
-an existing model cache, use a separate
-empty cache for the test runner:
-
-```sh
-mkdir -p build/test-models
-HF_HOME="$PWD/build/test-models" TEST_RUNNER_HF_HOME="$PWD/build/test-models" \
-  bash scripts/test.sh
-```
-
-The cache override applies only to that command and its test processes.
+Tests do not need downloaded models.
 
 ## Verification on 2026-10-09
 

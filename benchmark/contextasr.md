@@ -35,7 +35,6 @@ mirrored by the dataset repository; see its card for upstream corpus terms.
 
 ```sh
 bash scripts/build_dev.sh                    # oliv-dev + runtime
-export HF_HUB_OFFLINE=1                      # models downloaded by the app
 D=benchmark/eval_results/contextasr
 build/native-tools/oliv-dev contextasr run --pipeline full --out $D/full
 build/native-tools/oliv-dev contextasr run --pipeline vocab --out $D/vocab
