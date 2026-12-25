@@ -6,7 +6,13 @@ section of the version it builds into the update window and on the release page,
 so keep entries short and free of jargon. Headings, bullets, **bold**, links and
 `code` work there. New entries go under `## [Unreleased]`.
 
-## [Unreleased]
+## [0.3.2] — 2026-12-25
+
+**สวัสดี!** พูดเบา ๆ OLIV ก็ได้ยินแล้ว และเสียงพัดลมหรือเสียงหมาเห่าจะไม่ค่อยกลายเป็นคำแปลก ๆ อีก
+ถ้ามาจาก 0.2.2 หลังอัปเดตต้องโหลดเพิ่ม 4.0 GB ครั้งเดียวก่อนถึงจะพิมพ์ได้ เลือกตอนเน็ตดี ๆ นะ
+
+**Hello!** OLIV now hears you when you speak softly, and rarely takes a noise for
+a word.
 
 - **Speak softly, OLIV still hears you.** A quiet voice, or one short word in a
   long hold, often gave no text at all. Now OLIV listens for a voice, even a very
@@ -16,6 +22,13 @@ so keep entries short and free of jargon. Headings, bullets, **bold**, links and
   times out of ten, and tells you that it heard no voice.
 - **Uses less memory over a long day.** OLIV kept every recording in memory until
   you quit it, 1 MB or more each. Now it lets go of them right away.
+
+### Coming from 0.2.2?
+
+- **One download of 4.0 GB, one time only.** OLIV can't type on your Mac until
+  it's there, so pick a moment with good internet and about 5 GB of free space.
+- **Your words, keys and settings stay.** Everything that's new is in the
+  [notes of 0.3.0](https://github.com/chayapats/oliv/releases/tag/v0.3.0).
 
 ## [0.3.1] — 2026-12-24
 
