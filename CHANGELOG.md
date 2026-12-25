@@ -8,6 +8,9 @@ so keep entries short and free of jargon. Headings, bullets, **bold**, links and
 
 ## [Unreleased]
 
+- **Uses less memory over a long day.** OLIV kept every recording in memory until
+  you quit it, about 1 MB each. Now it lets go of them right away.
+
 ## [0.3.1] — 2026-12-24
 
 **สวัสดี!** อัปเดตเล็ก ๆ ให้ OLIV ฟังทันตั้งแต่คำแรก

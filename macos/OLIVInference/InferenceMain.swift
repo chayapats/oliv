@@ -51,7 +51,12 @@ struct InferenceMain {
                 if let end = buffer.firstIndex(of: 10) {
                     let line = buffer.prefix(upTo: end)
                     buffer.removeSubrange(...end)
-                    let request = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] ?? [:]
+                    // This thread never ends, so nothing it autoreleases goes away by
+                    // itself: without a pool every request stayed in memory, with the
+                    // recording in it, until the app quit.
+                    let request = autoreleasepool {
+                        (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] ?? [:]
+                    }
                     if request["cmd"] as? String == "cancel_preview" {
                         if let seq = request["through"] as? Int { PreviewCancellation.shared.cancel(through: seq) }
                         continue
