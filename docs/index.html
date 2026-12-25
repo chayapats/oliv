@@ -329,7 +329,8 @@ var root=document.documentElement,$=function(id){return document.getElementById(
 function save(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 var langs=[].slice.call(document.querySelectorAll('.lang button'));
 function show(l){root.setAttribute('data-lang',l);root.setAttribute('lang',l);langs.forEach(function(b){b.setAttribute('aria-pressed',String(b.getAttribute('data-set')===l))});[].forEach.call(document.querySelectorAll('video'),function(v){v.pause()})}
-langs.forEach(function(b){b.onclick=function(){var l=b.getAttribute('data-set');show(l);save('oliv-lang',l)}});
+langs.forEach(function(b){b.onclick=function(){var l=b.getAttribute('data-set');show(l);save('oliv-lang',l);
+  /* the link's ?lang= was the first word, not the last */ if(location.search)try{history.replaceState(null,'',location.pathname+location.hash)}catch(e){}}});
 show(root.getAttribute('data-lang'));
 $('theme').onclick=function(){var dark=(root.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark';var t=dark?'light':'dark';root.setAttribute('data-theme',t);save('oliv-theme',t)};
 
