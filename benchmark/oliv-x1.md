@@ -37,7 +37,7 @@ the 2.51 % they published.
 |---|---:|---:|
 | Typhoon Whisper large-v3 | **2.38** | 4.21 |
 | Lomasub-open | 2.51 | **3.60** |
-| **OLIV 0.3.2** | **2.70** | **6.25** |
+| **OLIV 0.3.2** | **2.70** | **6.30** |
 | Pathumma large-v3 | 2.83 | 5.55 |
 | Typhoon Whisper Turbo | 2.95 | 4.65 |
 | Qwen3-ASR 1.7B | 3.04 | 6.34 |
@@ -48,7 +48,7 @@ the 2.51 % they published.
 OLIV 0.3.1 answered nothing at all to 7 of the 495 read clips, because they were
 recorded very quietly. That is what 0.3.2 mends, see [Quiet voices and
 noise](#quiet-voices-and-noise). Drawing the clips again at random moves OLIV
-0.3.2 between 2.4 and 3.1 on FLEURS, and between 5.8 and 6.7 on TVSpeech.
+0.3.2 between 2.4 and 3.1 on FLEURS, and between 5.9 and 6.8 on TVSpeech.
 
 ## Thai mixed with English
 
@@ -149,8 +149,8 @@ about 1 MB for every dictation until you quit it; 0.3.2 doesn't.
   personal words were added.
 - **Where.** FLEURS and TVSpeech with 0.3.2, the mixed sets, speed and memory: on
   a Mac. FLEURS and TVSpeech with 0.3.1, and quiet voices and noise: OLIV's engine
-  for Linux, with the same models. It gives the same text but for rounding: 0.3.2
-  makes 2.70 on FLEURS with both.
+  for Linux, with the same models. It gives the same text but for rounding: with
+  0.3.2, 2.70 on FLEURS as on the Mac, and 6.25 on TVSpeech against 6.30.
 - **Letters wrong** is the character error rate. FLEURS and TVSpeech: the average
   over clips, by Lomasub's rules, taking the better of the corrected and the
   original answer. Mixed sets: all clips together.
