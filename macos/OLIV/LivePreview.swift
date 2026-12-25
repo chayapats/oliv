@@ -14,7 +14,8 @@
 //   • LivePreviewGovernor paces previews to the Mac: the gap between them grows
 //     with what each one costs, and previews turn off until the next launch
 //     when they can't keep up or when a cancelled one held up a release;
-//   • on this Mac only: a server never previews (it would upload audio).
+//   • on this Mac only: a server never previews (it would upload audio);
+//   • none while a part of a long dictation is worked on (see WorkAhead).
 
 import Foundation
 
@@ -404,6 +405,7 @@ final class LivePreviewSession: @unchecked Sendable {
     }
 
     private let pacer: LivePreviewPacer
+    private let turn: ModelTurn
     private let hooks: Hooks
     private let tick: TimeInterval
     private let now: () -> TimeInterval
@@ -425,10 +427,11 @@ final class LivePreviewSession: @unchecked Sendable {
     private let stopLock = NSLock()
     private var stopped = false
 
-    init(pacer: LivePreviewPacer, hooks: Hooks, tick: TimeInterval = 0.05,
+    init(pacer: LivePreviewPacer, turn: ModelTurn = ModelTurn(), hooks: Hooks, tick: TimeInterval = 0.05,
          windowSamples: Int = LivePreview.windowSamples,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.pacer = pacer
+        self.turn = turn
         self.hooks = hooks
         self.tick = tick
         self.now = now
@@ -485,8 +488,10 @@ final class LivePreviewSession: @unchecked Sendable {
         case .start:
             break
         }
+        // A part of the text is being worked on (see WorkAhead).
+        guard turn.take() else { return }
         let (copied, _) = hooks.latestSamples(&buffer)
-        guard copied > 0 else { return }
+        guard copied > 0 else { turn.give(); return }
         let samples = Array(buffer.prefix(copied))
         let seq = pacer.nextSeq()
         inFlight = seq
@@ -511,6 +516,7 @@ final class LivePreviewSession: @unchecked Sendable {
     private func finish(seq: Int, result: LivePreviewResult?, elapsed: Double, audioSeconds: Double) {
         guard inFlight == seq else { return }
         inFlight = nil
+        turn.give()
         lastSilent = result?.skipped == "silent"
         if let stoppedAt {
             let waited = now() - stoppedAt

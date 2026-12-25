@@ -2,7 +2,10 @@
 //! polisher, which hears the recording where it can, and what the user set up:
 //! spoken line breaks, the dictionary, Thai numbers. The draft is typed
 //! whenever the polisher's answer is late or not what was said (`x1_guard`).
-use super::{ModelLlm, cleanup_generation, x1_guard::other_words};
+use super::{
+    ModelLlm, cleanup_generation,
+    x1_guard::{other_words, taken_back_between},
+};
 use oliv_pipeline::{
     audio, commands,
     data::is_thai_word,
@@ -155,16 +158,17 @@ fn repair_loop(text: &str) -> Option<String> {
     None
 }
 
-/// Leaves one of a sound the decoder wrote six times or more in a row, with or
-/// without spaces: `อืม อืม อืม …` in the middle of a long recording made the
-/// whole text count as no speech.
-fn shorten_runs(text: &str) -> String {
+/// Leaves one of a sound or word the decoder wrote six times or more in a row,
+/// with or without spaces: `อืม อืม อืม …` in the middle of a long recording made
+/// the whole text count as no speech.
+pub(super) fn shorten_runs(text: &str) -> String {
     const RUN: usize = 6;
+    const LONGEST: usize = 40;
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     'next: while i < chars.len() {
-        for n in 2..=12 {
+        for n in 2..=LONGEST {
             let Some(unit) = chars.get(i..i + n) else {
                 break;
             };
@@ -599,8 +603,8 @@ fn ask_polisher_v2(
     wait: Duration,
 ) -> Result<Generation, LlmError> {
     let start = Instant::now();
-    let mut request =
-        json!({"cmd":"generate","content":content,"max_tokens":max_tokens,"draft":draft});
+    let mut request = json!({"cmd":"generate","content":content,"max_tokens":max_tokens,"draft":draft,
+            "within":wait.as_secs_f64()});
     if let Some(pcm) = heard {
         request["pcm_b64"] = json!(pcm);
         request["margin"] = json!(SURE);
@@ -609,6 +613,7 @@ fn ask_polisher_v2(
     model
         .seconds
         .set(model.seconds.get() + start.elapsed().as_secs_f64());
+    model.late.set(model.late.get() || start.elapsed() >= wait);
     cleanup_generation(&reply.map_err(LlmError)?)
 }
 
@@ -616,7 +621,7 @@ fn ask_polisher_v2(
 /// `recording`. The model then corrects the draft against the sound; when its
 /// answer is refused, the text is polished without it, and when what was said
 /// still needs tidying, the answer is polished once more. All before `until`: a
-/// model that does not answer is not asked again.
+/// model that is late is not asked again.
 fn polish(
     draft: &str,
     heard: Option<&str>,
@@ -633,7 +638,7 @@ fn polish(
     for pcm in heard.map(Some).into_iter().chain([None]) {
         let text = polished.as_deref().unwrap_or(draft);
         let wait = until.saturating_duration_since(Instant::now());
-        if (polished.is_some() && !tidy) || wait.is_zero() {
+        if (polished.is_some() && !tidy) || wait.is_zero() || model.late.get() {
             break;
         }
         let prompt = match pcm {
@@ -672,6 +677,67 @@ fn polish(
         }
     }
     polished
+}
+
+/// The end of `before` and the start of `after` that can have to do with each
+/// other: whole words, on the same line.
+fn near(before: &str, after: &str) -> Option<(usize, usize)> {
+    const LETTERS: usize = 100;
+    let gap = |(at, c): &(usize, char)| c.is_whitespace() && *at > 0;
+    let short = |text: &str| text.chars().count() <= LETTERS;
+    let line = before.rfind('\n').map_or(0, |at| at + 1);
+    let item = match item_number(&before[line..]) {
+        Some((_, item)) => item,
+        None if before[line..].starts_with("- ") => 2,
+        None => 0,
+    };
+    let line = line + item;
+    let from = if short(&before[line..]) {
+        line
+    } else {
+        let gaps = before[line..].char_indices().rev().take(LETTERS);
+        let (at, c) = gaps.filter(gap).last()?;
+        line + at + c.len_utf8()
+    };
+    let line = after.find('\n').unwrap_or(after.len());
+    let to = if short(&after[..line]) {
+        line
+    } else {
+        after.char_indices().take(LETTERS).filter(gap).last()?.0
+    };
+    Some((from, to))
+}
+
+/// Two finished texts that meet at `mark`, a word that takes back the end of
+/// the first (`วันพุธ` | `เอ้ย วันพฤหัส`), as one; `None` where they are fine as
+/// they are. Each was polished without the other, and may have lost the word.
+pub(super) fn mend(
+    before: &str,
+    mark: &str,
+    after: &str,
+    opts: &Options,
+    model: &ModelLlm,
+) -> Option<String> {
+    /// It is only a finer point: the text is there.
+    const WAIT: Duration = Duration::from_secs(4);
+    let (from, to) = near(before, after)?;
+    let (end, next) = (before[from..].trim(), after[..to].trim());
+    let mark = match taken_back_between(end, next) {
+        Some(_) => "",
+        None => mark,
+    };
+    let words = [end, mark, next].into_iter().filter(|t| !t.is_empty());
+    let text = words.collect::<Vec<_>>().join(" ");
+    let until = Instant::now() + WAIT;
+    let (mut outcome, mut steps) = (Outcome::default(), Vec::new());
+    let text = polish(&text, None, opts, model, until, &mut outcome, &mut steps)?;
+    Some([&before[..from], &text, &after[to..]].concat())
+}
+
+/// The number of an item that starts a line, and where its text starts.
+pub(super) fn item_number(line: &str) -> Option<(usize, usize)> {
+    let (number, _) = line.split_once(". ")?;
+    Some((number.parse::<u16>().ok()?.into(), number.len() + 2))
 }
 
 pub(super) fn clean(
@@ -791,6 +857,7 @@ pub(super) fn clean(
     let mut final_text = if separators.is_empty() {
         cleaned.pop().unwrap_or_default()
     } else {
+        out.breaks = commands::around(&cleaned, &separators);
         commands::join(&cleaned, &separators)
     };
     if opts.thai_format && !is_blank(&final_text) {
@@ -822,6 +889,30 @@ mod tests {
             pv,
             format!("{POLISHER_V2_INSTRUCTION}\nศัพท์: Docker, Redis\nข้อความ: ทดสอบระบบ")
         );
+    }
+
+    #[test]
+    fn only_the_line_where_two_parts_meet_is_written_again() {
+        let long = "คำ ".repeat(60);
+        for (before, after, end, start) in [
+            ("นัดวันพุธ", "เอ้ย วันพฤหัส", "นัดวันพุธ", "เอ้ย วันพฤหัส"),
+            (
+                "ซื้อของ\n1. ข้าว\n2. น้ำปลา",
+                "ไม่ใช่ น้ำมัน\n3. ไข่",
+                "น้ำปลา",
+                "ไม่ใช่ น้ำมัน",
+            ),
+            ("Buy\n- milk", "sorry, eggs", "milk", "sorry, eggs"),
+        ] {
+            let (from, to) = near(before, after).unwrap();
+            assert_eq!((&before[from..], &after[..to]), (end, start));
+        }
+        let (from, to) = near(&long, &long).unwrap();
+        for text in [&long[from..], &long[..to]] {
+            assert!((90..=100).contains(&text.chars().count()), "{text}");
+            assert!(text.split_whitespace().all(|word| word == "คำ"), "{text}");
+        }
+        assert_eq!(near(&"คำ".repeat(60), "เอ้ย"), None);
     }
 
     #[test]
@@ -1056,6 +1147,10 @@ mod tests {
         assert_eq!(
             shorten_runs(&format!("ก็ต้องมั่นคงก่อน{}", "อื้ม".repeat(74))),
             "ก็ต้องมั่นคงก่อนอื้ม"
+        );
+        assert_eq!(
+            shorten_runs(&format!("อุโมงค์ส่งน้ำ {}ต้องไม่มีขยะ", "น้ำส่งที่ไหน ".repeat(7))),
+            "อุโมงค์ส่งน้ำ น้ำส่งที่ไหน ต้องไม่มีขยะ"
         );
         for keep in [
             "ช้ามากมากมากนะครับ",

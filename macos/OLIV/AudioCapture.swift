@@ -446,6 +446,22 @@ final class AudioCapture {
         }
     }
 
+    /// Work ahead: copy the utterance in progress from sample `from` on into
+    /// `buffer`. Returns how many were copied and how many there are. Off the
+    /// audio thread, with a buffer of the caller's, like `copyLatestSamples`.
+    func copySamples(from: Int, into buffer: inout [Float]) -> (copied: Int, left: Int) {
+        buffer.withUnsafeMutableBufferPointer { destination in
+            bufferLock.lock(); defer { bufferLock.unlock() }
+            guard isCapturing, from < samples.count else { return (0, 0) }
+            let left = samples.count - from, count = min(destination.count, left)
+            samples.withUnsafeBufferPointer { source in
+                guard count > 0, let first = source.baseAddress, let to = destination.baseAddress else { return }
+                to.update(from: first + from, count: count)
+            }
+            return (count, left)
+        }
+    }
+
     // MARK: The capture session (one per open — the refCon the callback gets)
 
     /// Everything ONE opened unit needs, owned by that unit and reachable ONLY

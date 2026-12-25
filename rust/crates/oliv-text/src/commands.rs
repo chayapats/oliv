@@ -153,7 +153,7 @@ fn without_pause_marks(segment: &str, after_command: bool) -> String {
     }
 }
 
-pub fn join(segments: &[String], separators: &[String]) -> String {
+fn lines(segments: &[String], separators: &[String]) -> String {
     static AROUND: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"[ \t]*\n[ \t]*").unwrap());
     static RUNS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\n{3,}").unwrap());
@@ -164,7 +164,21 @@ pub fn join(segments: &[String], separators: &[String]) -> String {
             text.push_str(separator);
         }
     }
-    strip(&RUNS.replace_all(&AROUND.replace_all(&text, "\n"), "\n\n")).to_string()
+    RUNS.replace_all(&AROUND.replace_all(&text, "\n"), "\n\n")
+        .into_owned()
+}
+
+pub fn join(segments: &[String], separators: &[String]) -> String {
+    strip(&lines(segments, separators)).to_string()
+}
+
+/// The line breaks that `join` leaves out, before the first word and after the
+/// last: somebody may have more to say.
+pub fn around(segments: &[String], separators: &[String]) -> (String, String) {
+    let lines = lines(segments, separators);
+    let start = lines.len() - lines.trim_start().len();
+    let end = lines.trim_end().len().max(start);
+    (lines[..start].to_string(), lines[end..].to_string())
 }
 
 pub fn apply(text: &str) -> (String, usize) {

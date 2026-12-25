@@ -52,6 +52,7 @@ final class CaptureWorker: @unchecked Sendable {
     private let liveDevice: () -> Bool
     private let startupTime: () -> TimeInterval?
     private let latestSamples: (inout [Float]) -> (copied: Int, total: Int)
+    private let samplesFrom: (Int, inout [Float]) -> (copied: Int, left: Int)
     private var activeRequest: CaptureStartRequest?  // confined to queue
     var isDeviceLive: Bool { liveDevice() }
     var startupSeconds: TimeInterval? { startupTime() }
@@ -60,6 +61,11 @@ final class CaptureWorker: @unchecked Sendable {
     /// `buffer` under the capture's own lock (see AudioCapture.copyLatestSamples).
     func copyLatestSamples(into buffer: inout [Float]) -> (copied: Int, total: Int) {
         latestSamples(&buffer)
+    }
+
+    /// Work ahead: the recording in progress from sample `from` on.
+    func copySamples(from: Int, into buffer: inout [Float]) -> (copied: Int, left: Int) {
+        samplesFrom(from, &buffer)
     }
 
     convenience init(audio: AudioCapture, releaseTail: Duration = CaptureWorker.defaultReleaseTail) {
@@ -81,6 +87,7 @@ final class CaptureWorker: @unchecked Sendable {
         }, restoreOutput: { audio.restoreOutputImmediately() },
                   isDeviceLive: { audio.isDeviceLive }, startupSeconds: { audio.startupSeconds },
                   latestSamples: { audio.copyLatestSamples(into: &$0) },
+                  samplesFrom: { audio.copySamples(from: $0, into: &$1) },
                   releaseTail: releaseTail)
     }
 
@@ -91,6 +98,7 @@ final class CaptureWorker: @unchecked Sendable {
          isDeviceLive: @escaping () -> Bool = { false },
          startupSeconds: @escaping () -> TimeInterval? = { nil },
          latestSamples: @escaping (inout [Float]) -> (copied: Int, total: Int) = { _ in (0, 0) },
+         samplesFrom: @escaping (Int, inout [Float]) -> (copied: Int, left: Int) = { _, _ in (0, 0) },
          releaseTail: Duration = .zero) {
         self.releaseTail = releaseTail
         startCapture = start
@@ -100,6 +108,7 @@ final class CaptureWorker: @unchecked Sendable {
         liveDevice = isDeviceLive
         startupTime = startupSeconds
         self.latestSamples = latestSamples
+        self.samplesFrom = samplesFrom
     }
 
     func start(options: CaptureOptions, request: CaptureStartRequest,

@@ -8,18 +8,32 @@ use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
 
+const TAKES_BACK: &str = concat!(
+    "เอ้ย|เอ๊ย|เฮ้ย|ไม่สิ|ไม่ใช่|ไม่เอา|ขอโทษ|พูดผิด|เปลี่ยนเป็น|หมายถึง|เอาใหม่|ขอแก้|เดี๋ยวนะ",
+    r"|(?i:\b(?:sorry|i mean|no,? wait|scratch that|actually)\b)",
+);
+const HESITATES: &str = r"เอ่อ|เอ้อ|เออ|เอิ่ม|อืม|อ๋อ|(?i:\b(?:um|uh|er)\b)";
+
 /// What takes back the words before it.
-static TAKEN_BACK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        "เอ้ย|เอ๊ย|เฮ้ย|ไม่สิ|ไม่ใช่|ไม่เอา|ขอโทษ|พูดผิด|เปลี่ยนเป็น|หมายถึง|เอาใหม่|ขอแก้|เดี๋ยวนะ",
-        r"|(?i:\b(?:sorry|i mean|no,? wait|scratch that|actually)\b)",
-    ))
-    .unwrap()
-});
+static TAKEN_BACK: LazyLock<Regex> = LazyLock::new(|| Regex::new(TAKES_BACK).unwrap());
 
 /// The sounds a sentence is started over with.
-static HESITATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"เอ่อ|เอ้อ|เออ|เอิ่ม|อืม|อ๋อ|(?i:\b(?:um|uh|er)\b)").unwrap());
+static HESITATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(HESITATES).unwrap());
+
+/// What is said last in `before`, or first in `after`, if it takes back words
+/// from the end of `before`.
+pub(super) fn taken_back_between<'a>(before: &'a str, after: &'a str) -> Option<&'a str> {
+    static LAST: LazyLock<Regex> = LazyLock::new(|| {
+        let around = format!(r"({TAKES_BACK})(?:[\s,.]|{HESITATES})*$");
+        Regex::new(&around).unwrap()
+    });
+    static FIRST: LazyLock<Regex> = LazyLock::new(|| {
+        let around = format!(r"^(?:[\s,.]|{HESITATES})*({TAKES_BACK})");
+        Regex::new(&around).unwrap()
+    });
+    let found = LAST.captures(before).or_else(|| FIRST.captures(after))?;
+    Some(found.get(1)?.as_str())
+}
 
 /// Numbers in words, each at the place of its value.
 const THAI: [&str; 11] = [
@@ -331,6 +345,24 @@ fn too_far(before: &str, after: &str, edits: &[Edit]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_that_takes_back_is_found_where_two_parts_meet() {
+        for (before, after, mark) in [
+            ("นัดวันพุธ", "เอ้ย วันพฤหัส", Some("เอ้ย")),
+            ("นัดวันพุธ ไม่ใช่", "วันพฤหัส", Some("ไม่ใช่")),
+            ("ส่งให้สมชาย", "เอ่อ ไม่สิ สมหญิง", Some("ไม่สิ")),
+            ("Meet me at six", "Sorry, at seven", Some("Sorry")),
+            ("นัดวันพุธ", "ตกลงไหม ไม่ใช่วันพฤหัสนะ", None),
+            ("เอ้ย วันพฤหัส", "ตอนบ่าย", None),
+        ] {
+            assert_eq!(
+                taken_back_between(before, after),
+                mark,
+                "{before} | {after}"
+            );
+        }
+    }
 
     #[test]
     fn an_answer_is_not_typed_for_what_was_said() {
