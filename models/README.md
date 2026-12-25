@@ -63,6 +63,10 @@ hf download chayapats/oliv-x1 --local-dir oliv-x1 --exclude "iphone/*"
 
 Thai, English, and Thai with English words in the same sentence. Other languages were not trained or tested.
 
+## Results
+
+How well OLIV hears with this model, next to other open models, how fast it is and how much memory it takes: [OLIV X1, measured](https://github.com/chayapats/oliv/blob/main/benchmark/oliv-x1.md). In short: it is the best of the nine models we tried at keeping English words in English inside Thai speech. On plain Thai it does not lead.
+
 ## Known limits
 
 - **Distance.** It is made for one person speaking close to a microphone. Meetings recorded from across a room, and people talking over each other, come out much worse.
