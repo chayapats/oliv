@@ -593,12 +593,32 @@
         }
       }
     },
+    "Move closer to the microphone and say it again" : {
+      "localizations" : {
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ขยับเข้าใกล้ไมค์อีกนิดแล้วพูดใหม่"
+          }
+        }
+      }
+    },
     "No app needs this yet" : {
       "localizations" : {
         "th" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ยังไม่มีแอปไหนต้องใช้"
+          }
+        }
+      }
+    },
+    "No voice was heard" : {
+      "localizations" : {
+        "th" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ไม่ได้ยินเสียงพูด"
           }
         }
       }

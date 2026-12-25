@@ -452,7 +452,7 @@ final class InterfaceScreenshotTests: XCTestCase {
         model.reduceMotion = false
         // What happened, and what to do next.
         let problems: [(String, HUDNotice?)] = [
-            ("copied", .textCopied), ("mic-not-ready", .micNotReady), ("mic-failed", .micFailed),
+            ("copied", .textCopied), ("mic-not-ready", .micNotReady), ("mic-failed", .micFailed), ("nothing-heard", .nothingHeard),
             ("not-transcribed", .notTranscribed(nil)), ("server", .notTranscribed(OLIVAPIError.http(403).errorDescription)),
             ("cut-off", .cutOff(minutes: 10)),
             ("downloading", HomeState.model(.downloading(received: 2_345_000_000, total: Self.total)).pressNotice(total: Self.total)),

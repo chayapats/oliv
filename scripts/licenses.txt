@@ -16,6 +16,7 @@ oliv            macos/OLIVInference/LICENSE-mlx-whisper      LICENSE-mlx-whisper
 oliv            macos/OLIVInference/LICENSE-mlx-vlm          LICENSE-mlx-vlm
 oliv            macos/OLIVInference/Resources/whisper-tokenizer/LICENSE  LICENSE-whisper-tokenizer
 oliv            rust/crates/oliv-text/UPSTREAM.md            rust-core.md
+oliv            rust/crates/oliv-text/voice/LICENSE          LICENSE-silero-vad
 sparkle         LICENSE                                      LICENSE-sparkle
 sparkle         Vendor/ed25519-sparkle/license.txt           LICENSE-sparkle-ed25519
 mlx-swift       LICENSE                                      LICENSE-mlx-swift

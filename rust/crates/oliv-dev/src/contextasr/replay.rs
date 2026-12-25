@@ -184,7 +184,7 @@ pub fn dictate(request: &Value, pcm: &[u8], llm: &CachedLlm) -> std::result::Res
         .map(|b| f32::from_le_bytes(*b))
         .collect();
     let no_speech = |reason: &str| json!({"ok":true,"raw":"","final":"","no_speech":true,"t_stt":0,"t_cleanup":0,"gate_reason":reason});
-    if audio::is_silent(&samples) {
+    if audio::voice(&samples).is_none() {
         return Ok(no_speech("silent"));
     }
     let raw = request["stt_text"].as_str().unwrap_or("");

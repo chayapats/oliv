@@ -1,11 +1,15 @@
 mod common;
+#[path = "common/spoken.rs"]
+mod spoken;
 use oliv_pipeline::{
     audio, commands,
     dictate::Options,
+    hallucination,
     llm::{Llm, LlmError, Request},
-    local,
+    local, voice,
 };
 use serde_json::json;
+use spoken::spoken;
 struct MustNotRun;
 impl Llm for MustNotRun {
     fn generate(&self, _: &Request) -> Result<String, LlmError> {
@@ -41,15 +45,82 @@ fn a_punctuating_recogniser_leaves_no_marks_at_a_line_break() {
     );
 }
 #[test]
-fn silence_uses_frame_counts_and_ignores_tail() {
-    assert!(audio::is_silent(&vec![0.; 16000]));
-    assert!(audio::is_silent(&vec![0.02; 2399]));
-    assert!(!audio::is_silent(&vec![0.02; 2400]));
-    let mut samples = vec![0.; 16000];
-    samples[..2400].fill(0.02);
-    assert!(!audio::is_silent(&samples));
-    samples[..480].fill(0.);
-    assert!(audio::is_silent(&samples));
+fn a_voice_is_heard_however_quiet_and_nothing_else_is() {
+    let loud = spoken(2.0, 0.4);
+    assert_eq!(
+        audio::voice(&loud),
+        Some(audio::Voice {
+            gain: 1.0,
+            sure: true
+        })
+    );
+    // Quieter than the old limit of −46 dBFS: found, and made loud enough.
+    for quiet in [0.02, 0.004] {
+        let mut samples = spoken(2.0, quiet);
+        let voice = audio::voice(&samples).unwrap();
+        assert!(voice.sure && voice.gain > 5.0, "{voice:?}");
+        audio::raise(&mut samples, voice.gain);
+        let peak = samples.iter().fold(0f32, |most, x| most.max(x.abs()));
+        assert!((0.1..=0.5).contains(&peak), "{peak}");
+    }
+    // Loud, and nobody speaks: a tone, a hum of the mains, a constant.
+    let wave = |hz: f32, loud: f32| -> Vec<f32> {
+        (0..32_000)
+            .map(|i| (i as f32 * hz * std::f32::consts::TAU / 16_000.0).sin() * loud)
+            .collect()
+    };
+    for samples in [
+        wave(1000.0, 0.3),
+        wave(50.0, 0.3),
+        vec![0.1; 32_000],
+        vec![0.0; 32_000],
+    ] {
+        assert_eq!(audio::voice(&samples), None);
+    }
+    // Somebody in the next room, and too short for a word.
+    assert_eq!(audio::voice(&spoken(2.0, 0.001)), None);
+    assert_eq!(audio::voice(&loud[..2399]), None);
+    assert_eq!(audio::voice(&[]), None);
+}
+#[test]
+fn a_loud_key_does_not_keep_a_quiet_voice_quiet() {
+    let mut samples = spoken(2.0, 0.01);
+    let alone = audio::voice(&samples).unwrap();
+    for (i, sample) in samples[..160].iter_mut().enumerate() {
+        *sample += if i % 3 == 0 { 0.5 } else { -0.3 } * (-(i as f32) / 40.0).exp();
+    }
+    let keyed = audio::voice(&samples).unwrap();
+    assert!(
+        (keyed.gain / alone.gain - 1.0).abs() < 0.2,
+        "{keyed:?} {alone:?}"
+    );
+    audio::raise(&mut samples, keyed.gain);
+    assert!(samples.iter().all(|x| x.abs() <= 1.0));
+}
+#[test]
+fn voice_check_answers_like_the_original() {
+    // Silero VAD 6.3 (PyTorch) on the same samples, every fourth piece; ours
+    // has its weights rounded to 16 bits.
+    let heard: Vec<f32> = voice::chances(&spoken(2.0, 0.1)).collect();
+    assert_eq!(heard.len(), 63);
+    let original = [
+        0.6438, 0.2791, 0.7142, 0.1095, 0.5408, 0.2099, 0.0325, 0.0172, 0.0287, 0.0091, 0.0018,
+        0.0007, 0.0017, 0.0034, 0.0017, 0.0003,
+    ];
+    for (ours, original) in heard.iter().step_by(4).zip(original) {
+        assert!((ours - original).abs() < 0.01, "{ours} {original}");
+    }
+}
+#[test]
+fn a_noise_reads_like_sounds() {
+    for noise in ["อืม", "อ่า อ่า อ่า", "อันนี้ อันนี้ อันนี้", "Uh, um.", ""]
+    {
+        assert!(hallucination::only_sounds(noise), "{noise}");
+    }
+    for speech in ["ครับ", "อืม ได้", "โอเค", "จะไป จะไป แล้ว"]
+    {
+        assert!(!hallucination::only_sounds(speech), "{speech}");
+    }
 }
 #[test]
 fn prompt_is_capped_without_losing_commands() {

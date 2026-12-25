@@ -164,7 +164,7 @@ final class KeyLabelTests: XCTestCase {
 final class HUDNoticeTests: XCTestCase {
     /// Every notice about a problem says what happened and what to do next.
     func testProblemsSayWhatToDoNext() {
-        for notice in [HUDNotice.textCopied, .micNotReady, .micFailed, .notTranscribed(nil), .cutOff(minutes: 10)] {
+        for notice in [HUDNotice.textCopied, .micNotReady, .nothingHeard, .micFailed, .notTranscribed(nil), .cutOff(minutes: 10)] {
             XCTAssertNotNil(notice.title)
             XCTAssertFalse(notice.text.isEmpty)
             XCTAssertGreaterThan(notice.duration, HUDNotice(text: "Copied", symbol: "").duration)

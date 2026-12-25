@@ -1,4 +1,7 @@
 mod inference;
+#[cfg(test)]
+#[path = "../../oliv-text/tests/common/spoken.rs"]
+mod spoken;
 mod x1_cleanup;
 mod x1_guard;
 use base64::Engine;
@@ -51,6 +54,19 @@ fn pcm(request: &Value, limit: usize) -> Result<Option<Vec<f32>>, String> {
         return Ok(None);
     }
     Err("invalidAudio".into())
+}
+
+/// What the models are given of a recording, `None` when nobody speaks in it:
+/// the recording itself, or a louder copy when the voice is quiet.
+/// With it whether somebody surely does.
+fn heard(request: &Value, mut samples: Vec<f32>) -> Option<(Value, bool)> {
+    let voice = audio::voice(&samples)?;
+    if voice.gain == 1.0 {
+        return Some((request["pcm_b64"].clone(), voice.sure));
+    }
+    audio::raise(&mut samples, voice.gain);
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    Some((json!(B64.encode(bytes)), voice.sure))
 }
 
 struct ModelLlm<'a> {
@@ -181,10 +197,13 @@ fn stt_timeout(audio_seconds: Option<f64>) -> Duration {
 /// it was trained that way and writes the language it hears.
 fn transcribe(
     request: &Value,
+    pcm: &Value,
     duration: Option<f64>,
     inference: &Inference,
 ) -> Result<String, String> {
-    let pcm = request.get("pcm_b64").ok_or("invalidAudio")?;
+    if pcm.is_null() {
+        return Err("invalidAudio".into());
+    }
     let reply = inference.request(
         json!({"cmd":"stt","engine":ENGINE,"language":"th","pcm_b64":pcm}),
         stt_timeout(duration),
@@ -362,10 +381,12 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
                 json!({"ok":true,"engine":engine,"raw":"","final":"",
                 "no_speech":true,"t_stt":t_stt,"t_cleanup":0,"gate_reason":reason})
             };
-            if samples.as_ref().is_some_and(|s| audio::is_silent(s)) {
-                return Ok(no_speech("silent", 0.0));
-            }
             let duration = samples.as_ref().map(|s| s.len() as f64 / 16000.0);
+            let (pcm, sure) = match samples.map(|samples| heard(request, samples)) {
+                Some(Some(heard)) => heard,
+                Some(None) => return Ok(no_speech("silent", 0.0)),
+                None => (Value::Null, true),
+            };
             let opts = local_options(request)?;
             let start = Instant::now();
             // Evaluation replay of an earlier decode of this same audio. The app
@@ -373,9 +394,12 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             let replay = request.get("stt_text").and_then(Value::as_str);
             let raw = match replay {
                 Some(text) => text.to_owned(),
-                None => transcribe(request, duration, inference)?,
+                None => transcribe(request, &pcm, duration, inference)?,
             };
             let t_stt = start.elapsed().as_secs_f64();
+            if !sure && hallucination::only_sounds(&raw) {
+                return Ok(no_speech("noise", t_stt));
+            }
             let start = Instant::now();
             let cleanup_llm: &dyn Llm = if request["cleanup_llm"] == false {
                 &DisabledLlm
@@ -385,7 +409,7 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             let format = request["format_commands"] == true;
             let x1 = opts.cleanup && request["cleanup_llm"] != false;
             let out = if x1 {
-                let heard = x1_cleanup::recording(&request["pcm_b64"], duration);
+                let heard = x1_cleanup::recording(&pcm, duration);
                 x1_cleanup::clean(&raw, duration, heard, &opts, format, &llm)
             } else {
                 local::clean(&raw, duration, &opts, format, cleanup_llm)
@@ -461,12 +485,13 @@ fn preview(request: &Value, engine: &str, inference: &Inference) -> Result<Value
     if inference.preview_cancelled(seq) {
         return Ok(skipped("cancelled", 0.0));
     }
-    if audio::is_silent(&samples) {
+    let duration = Some(samples.len() as f64 / audio::RATE as f64);
+    let Some((pcm, sure)) = heard(request, samples) else {
         return Ok(skipped("silent", 0.0));
-    }
+    };
     let start = Instant::now();
     let mut stt = json!({"cmd":"stt","engine":engine,"language":"th",
-        "pcm_b64":request["pcm_b64"],"preview_seq":seq});
+        "pcm_b64":pcm,"preview_seq":seq});
     for field in ["preview_floor", "preview_tail"] {
         if let Some(value) = request.get(field).filter(|v| v.is_number()) {
             stt[field] = value.clone();
@@ -484,12 +509,11 @@ fn preview(request: &Value, engine: &str, inference: &Inference) -> Result<Value
         return Ok(finish(skipped(reason, t_stt)));
     }
     let raw = hallucination::strip_cjk(reply["text"].as_str().unwrap_or(""));
-    if hallucination::text_hallucination(&raw) {
+    if hallucination::text_hallucination(&raw) || !sure && hallucination::only_sounds(&raw) {
         return Ok(finish(skipped("noSpeech", t_stt)));
     }
     let start = Instant::now();
     let text = if request["light_cleanup"] == true {
-        let duration = Some(samples.len() as f64 / audio::RATE as f64);
         match light_clean(request, &raw, duration)? {
             Some(text) => text,
             None => return Ok(finish(skipped("noSpeech", t_stt))),
@@ -801,7 +825,7 @@ mod tests {
     #[test]
     fn preview_guards_run_before_the_model() {
         let inference = Inference::default();
-        let speech: Vec<f32> = (0..32_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+        let speech = spoken::spoken(2.0, 0.4);
         let request = |seq: Value, samples: &[f32]| {
             json!({"cmd":"preview","engine":ENGINE,"preview_seq":seq,
                 "pcm_b64":pcm_b64(samples)})
@@ -843,7 +867,7 @@ mod tests {
     fn speech_is_transcribed_in_the_helper() {
         // No helper is configured here, so reaching it is what fails.
         let inference = Inference::default();
-        let speech: Vec<f32> = (0..32_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+        let speech = spoken::spoken(2.0, 0.4);
         for cmd in ["warm", "dictate", "preview"] {
             let mut request = json!({"cmd":cmd,"preview_seq":1,"pcm_b64":pcm_b64(&speech)});
             // Named or not: it is the only engine, and the default.

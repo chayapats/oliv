@@ -73,6 +73,12 @@ struct HUDNotice: Equatable {
                   text: String(localized: "Hold the key and say it again"), symbol: "mic.slash.fill")
     }
 
+    /// The key was held long enough for words and there was no voice.
+    static var nothingHeard: HUDNotice {
+        HUDNotice(title: String(localized: "No voice was heard"),
+                  text: String(localized: "Move closer to the microphone and say it again"), symbol: "waveform.slash")
+    }
+
     static var micFailed: HUDNotice {
         HUDNotice(title: String(localized: "Couldn’t open the microphone"),
                   text: String(localized: "Try again, or choose another one in Settings"), symbol: "mic.slash.fill")

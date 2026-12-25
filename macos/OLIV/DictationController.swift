@@ -866,7 +866,13 @@ final class DictationController {
                         details?.voiceEdit = edit.edit
                         outcome = edit.outcome
                     } else {
-                        outcome = text.isEmpty ? .nothingToDo : DictationController.paste(text, with: injector)
+                        outcome = if !text.isEmpty {
+                            DictationController.paste(text, with: injector)
+                        } else if Double(samples.count) >= Self.longEnoughToSpeak * AudioCapture.targetSampleRate {
+                            .nothingHeard
+                        } else {
+                            .nothingToDo
+                        }
                     }
                 } catch {
                     problem = problem ?? error
@@ -951,6 +957,8 @@ final class DictationController {
                     }
                 case .micNotReady:
                     controller?.tell(.micNotReady)
+                case .nothingHeard:
+                    controller?.tell(.nothingHeard)
                 case .transcribeFailed:
                     // Something is missing on this Mac: that is what to act on.
                     if let missing = controller?.pressBlocked?() {
@@ -976,6 +984,9 @@ final class DictationController {
         noticeObserver?(text)
         hud?.notice(text, systemImage: symbol, duration: duration)
     }
+
+    /// Seconds: a shorter hold without a word is a slip of the finger.
+    private nonisolated static let longEnoughToSpeak = 1.5
 
     /// A notice that asks for something.
     private func tell(_ notice: HUDNotice) {
@@ -1216,6 +1227,7 @@ enum ReleaseOutcome: Equatable {
     case pastedOK
     case nothingToDo               // no audio captured / empty transcript
     case micNotReady               // the input device never delivered a real frame
+    case nothingHeard              // a real hold, and nobody spoke in it
     case transcribeFailed          // STT or comms failed → recording kept
     case pasteNeedsManual          // text left on the clipboard; user must ⌘V
 }

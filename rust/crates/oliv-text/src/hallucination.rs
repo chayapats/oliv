@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use crate::pyu::{casefold, collapse_ws, is_space, is_word, lower, remove_ws, split_ws, strip};
+use crate::pyu::{
+    casefold, collapse_ws, is_space, is_thai, is_word, lower, remove_ws, split_ws, strip,
+};
 use crate::script::strip_chars;
 /// The foreign-script strip lives in `oliv-text-core`, shared with the server.
 pub use crate::script::strip_foreign;
@@ -132,6 +134,48 @@ pub fn repetition_loop(text: &str) -> bool {
         }
     }
     false
+}
+
+const SOUNDS: [&str; 26] = [
+    "อืม",
+    "อืมม",
+    "อื้ม",
+    "อือ",
+    "อื้อ",
+    "หืม",
+    "อ่า",
+    "อ่าา",
+    "อ้า",
+    "อา",
+    "อ่ะ",
+    "อะ",
+    "ฮะ",
+    "เอ่อ",
+    "เอ้อ",
+    "เออ",
+    "เอิ่ม",
+    "โอ้",
+    "โอ",
+    "อ้าว",
+    "เฮ้ย",
+    "uh",
+    "um",
+    "hmm",
+    "oh",
+    "ah",
+];
+
+/// What the speech model writes for a door, a dog or typing: อืม, or the same
+/// word again. People say those too, so ask only when it is not sure that
+/// anybody spoke (`audio::Voice::sure`).
+pub fn only_sounds(text: &str) -> bool {
+    let text = lower(text);
+    let words: Vec<&str> = split_ws(&text)
+        .into_iter()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && !is_thai(c)))
+        .collect();
+    words.iter().all(|w| SOUNDS.contains(w))
+        || words.len() > 1 && words.iter().all(|w| *w == words[0])
 }
 
 /// `_is_text_hallucination`: gate (D).

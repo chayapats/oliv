@@ -28,3 +28,4 @@ pub mod spacing;
 pub mod stt;
 pub mod thai_format;
 pub mod transform;
+pub mod voice;

@@ -1,6 +1,19 @@
+#[path = "../../oliv-text/tests/common/spoken.rs"]
+mod spoken;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Command, Stdio};
+/// Two seconds of a voice, as the app sends them.
+fn speech() -> String {
+    use base64::Engine;
+    let samples = spoken::spoken(2.0, 0.4);
+    base64::engine::general_purpose::STANDARD.encode(
+        samples
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect::<Vec<_>>(),
+    )
+}
 fn run(requests: &[Value]) -> Vec<Value> {
     let mut worker = Command::new(env!("CARGO_BIN_EXE_oliv-sidecar"));
     worker.env_remove("OLIV_INFERENCE_EXECUTABLE");
@@ -42,8 +55,7 @@ fn ping_silence_and_text_work_without_inference() {
 // is missing: every request that needs a model says so, and the worker stays.
 #[test]
 fn a_helper_that_cannot_start_has_its_own_code() {
-    use base64::Engine;
-    let pcm = base64::engine::general_purpose::STANDARD.encode(0.1f32.to_le_bytes().repeat(16_000));
+    let pcm = speech();
     let replies = run_worker(
         Command::new(env!("CARGO_BIN_EXE_oliv-sidecar"))
             .env("OLIV_INFERENCE_EXECUTABLE", "/usr/bin/false"),
@@ -74,12 +86,7 @@ fn bad_request_does_not_poison_following_request() {
 }
 #[test]
 fn evaluation_replay_runs_text_stage_without_inference() {
-    use base64::Engine;
-    // One second of a 0.1-amplitude square wave: well above the silence gate.
-    let pcm: Vec<u8> = (0..16000)
-        .flat_map(|i| (if i % 2 == 0 { 0.1f32 } else { -0.1 }).to_le_bytes())
-        .collect();
-    let pcm = base64::engine::general_purpose::STANDARD.encode(pcm);
+    let pcm = speech();
     let replies = run(&[
         json!({"id":1,"cmd":"dictate","pcm_b64":pcm,"stt_text":"ไปดูล็อกในกราฟาน่า",
             "cleanup_llm":false,"vocabulary":["Grafana"]}),
@@ -111,11 +118,7 @@ fn a_text_without_a_recording_is_cleaned_like_a_dictation() {
 // Cancellation must not require the model helper.
 #[test]
 fn release_cancels_preview_and_accepts_the_next_final() {
-    use base64::Engine;
-    let pcm: Vec<u8> = (0..16000)
-        .flat_map(|i| (if i % 2 == 0 { 0.1f32 } else { -0.1 }).to_le_bytes())
-        .collect();
-    let pcm = base64::engine::general_purpose::STANDARD.encode(pcm);
+    let pcm = speech();
     let result = run(&[
         json!({"cmd":"cancel_preview","through":7}),
         json!({"id":1,"cmd":"preview","preview_seq":7,"pcm_b64":pcm}),
@@ -203,13 +206,9 @@ fn run_with_helper(
     (replies, asked, took)
 }
 
-/// A dictation whose speech text is given: two seconds of a square wave.
+/// A dictation whose speech text is given: two seconds of a voice.
 fn dictation(said: &str, options: Value) -> Value {
-    use base64::Engine;
-    let pcm: Vec<u8> = (0..32_000)
-        .flat_map(|i| (if i % 2 == 0 { 0.1f32 } else { -0.1 }).to_le_bytes())
-        .collect();
-    let pcm = base64::engine::general_purpose::STANDARD.encode(pcm);
+    let pcm = speech();
     let mut request = json!({"id":1,"cmd":"dictate","pcm_b64":pcm,"stt_text":said});
     for (key, value) in options.as_object().unwrap() {
         request[key] = value.clone();
