@@ -563,7 +563,7 @@ final class LivePreviewSidecarTests: XCTestCase {
         let client = SidecarClient(command: [sidecar], environment: ["OLIV_INFERENCE_EXECUTABLE": helper.path],
                                    engine: OLIVSettings.Engine.turbo.id)
         defer { client.close() }
-        let speech = (0..<16_000).map { $0 % 2 == 0 ? Float(0.1) : -0.1 }
+        let speech = NativeTestSupport.spoken(seconds: 1)
 
         let previewed = expectation(description: "preview returned")
         var preview: LivePreviewResult?
@@ -657,7 +657,7 @@ final class LivePreviewBenchTests: XCTestCase {
             let count = Int(seconds * LivePreview.sampleRate)
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))!
             buffer.frameLength = AVAudioFrameCount(count)
-            for i in 0..<count { buffer.floatChannelData![0][i] = i % 2 == 0 ? 0.1 : -0.1 }
+            for (i, sample) in NativeTestSupport.spoken(seconds: seconds).enumerated() { buffer.floatChannelData![0][i] = sample }
             let file = try AVAudioFile(forWriting: dir.appendingPathComponent("clip.wav"), settings: format.settings,
                                        commonFormat: .pcmFormatFloat32, interleaved: false)
             try file.write(from: buffer)
