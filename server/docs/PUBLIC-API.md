@@ -4,6 +4,10 @@ This is the HTTP contract between the OLIV clients (Mac, Windows, Linux,
 iPhone) and an OLIV server, plus how individual API keys work. Clients depend
 on this document only, never on server internals.
 
+Which models answer is up to the server, so accuracy and speed aren't part of
+this contract. The server in this repository doesn't run OLIV X1 yet; the
+[OLIV X1 measurements](../../benchmark/oliv-x1.md) are of the Mac app.
+
 Examples use `https://oliv.example.com`; replace it with your deployment's
 base URL. The origin (`oliv-api`) listens on `127.0.0.1:8083` in keys mode, and
 TLS terminates in front of it (a tunnel or reverse proxy, see the server

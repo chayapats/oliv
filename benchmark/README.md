@@ -1,16 +1,11 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../docs/img/readme/bench-chart-dark.gif">
-  <img src="../docs/img/readme/bench-chart-light.gif" alt="Animated bar chart of phrases with the right meaning on 194 everyday Thai–English clips, measured with OLIV 0.2.2 on 28 October 2026. Speech model only, then with OLIV cleanup: OLIV (Typhoon Turbo) 77% to 98%, Whisper large-v3 on the Mac 84% to 90%, Groq-hosted Whisper large-v3 85% to 91%, Pathumma 60% to 88%." width="100%">
-</picture>
-
 # Native OLIV benchmarks
 
-**Measurements of OLIV 0.2.2 and earlier, made with a CLI you can run on your own recordings.**<br>
-OLIV 0.3.0 uses another model, OLIV X1, and is not measured here. No Python, no Torch, no pip.
+**Looking for today's OLIV? [OLIV X1, measured](oliv-x1.md) has its accuracy, speed and memory.**<br>
+This page is about OLIV 0.2.2 and earlier, which used other models, and about the CLI you can run on your own recordings.
 
-[OLIV vs Wispr Flow](https://chayapats.github.io/oliv/oliv-vs-wispr.html) · [Thai ContextASR Bench](contextasr.md) · [Apple dictation vs OLIV](dictation-transcriber.md) · [Typhoon on ANE / Apple cleanup](ane-foundation-models.md) · [Main README](../README.md)
+[OLIV X1, measured](oliv-x1.md) · [Thai ContextASR Bench](contextasr.md) · [Apple dictation vs OLIV](dictation-transcriber.md) · [Typhoon on ANE / Apple cleanup](ane-foundation-models.md) · [Main README](../README.md)
 
 </div>
 
@@ -22,6 +17,11 @@ latency and memory including ANE allocations. INT8 reduces sampled owned memory
 but loses private-corpus meaning match; the installed app keeps MLX + Gemma.
 
 ## Production baseline (OLIV 0.2.2, 28 October 2026)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/img/readme/bench-chart-dark.gif">
+  <img src="../docs/img/readme/bench-chart-light.gif" alt="Animated bar chart of phrases with the right meaning on 194 everyday Thai–English clips, measured with OLIV 0.2.2 on 28 October 2026. Speech model only, then with OLIV cleanup: OLIV (Typhoon Turbo) 77% to 98%, Whisper large-v3 on the Mac 84% to 90%, Groq-hosted Whisper large-v3 85% to 91%, Pathumma 60% to 88%." width="100%">
+</picture>
 
 Every engine below was re-run one after another on the same Mac (M4 Pro), with
 OLIV 0.2.2's cleanup. "Meaning match" is the share of clips whose LaBSE
@@ -42,8 +42,7 @@ similarity to the reference is at least 0.80.
 | Pathumma (on the Mac) | 60.3% | 87.6% |
 
 On all 264 clips the full pipeline scores WER 0.145 and CER 0.092, with a median
-of about 1.0 s from releasing the key to text. [Wispr Flow](https://chayapats.github.io/oliv/oliv-vs-wispr.html)
-scored 92.8% on the same 264 clips (median 1.4 s). One speaker recorded every
+of about 1.0 s from releasing the key to text. One speaker recorded every
 clip; [Other voices](#other-voices) has a multi-voice estimate on FLEURS Thai
 and the kit for measuring other people.
 
@@ -139,14 +138,10 @@ only.
 
 Voice recordings, manifests and per-clip reports remain private and untracked.
 Record your own corpus following `data/manifest.example.jsonl`. Reports never
-copy audio into `docs/` or publish pages. The published landing and comparison
-pages were re-measured with this CLI on OLIV 0.2.2; the CLI itself only writes
-fresh local reports and never edits them.
+copy audio into `docs/` or publish pages; the CLI only writes fresh local
+reports.
 
-The previous app prototype, reference pipeline, Wispr automation, experimental
-model runners and finetuning tools are retired from the current checkout.
-They were retired before the 0.2.0 public release and are not published. Native training and automatic
-third-party app control are not provided by this evaluation CLI. The October
-2026 Wispr Flow comparison used a local capture script that is not part of this
-repository. Frozen public
-goldens continue to verify the text port independently of its implementation.
+The previous app prototype, reference pipeline, experimental model runners and
+finetuning tools were retired before the 0.2.0 public release and are not
+published. This evaluation CLI does no training. Frozen public goldens continue
+to verify the text port independently of its implementation.

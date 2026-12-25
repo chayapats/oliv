@@ -17,7 +17,9 @@ It's free, and your voice stays on your Mac.
 
 </div>
 
-<img src="docs/img/hero-en.png" alt="Step 1: hold the Option key and talk; the OLIV bar shows the words it hears. Step 2: let go, and the sentence เดี๋ยว forward email ให้ แล้วใส่ไว้ใน calendar ด้วยนะ is typed into an email, the Thai in Thai and forward, email and calendar in English." width="100%">
+<a href="https://chayapats.github.io/oliv/#watch"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/img/hero-en.png"><img src="docs/img/demo-en.webp" alt="OLIV holds down the Option key and says a sentence that mixes Thai and English. When it lets go, เดี๋ยว forward email ให้ แล้วใส่ไว้ใน calendar ด้วยนะ is typed, the Thai in Thai and forward, email and calendar in English." width="100%"></picture></a>
+
+<p align="center"><a href="https://chayapats.github.io/oliv/#watch"><b>Watch it with sound</b></a> (20 seconds)</p>
 
 ## Start in three steps
 
@@ -49,6 +51,8 @@ That's all! OLIV now works in your other apps too, even without internet. Click 
 **Changed your mind?** Press **Control + Shift + Z**, with the keys on the left, right after to take the text back out.
 
 **Lost a text?** Click the little microphone in the menu bar at the top of your screen and choose **Open OLIV**. Your last 10 texts are on the Home page, ready to copy.
+
+**How well does it hear?** Of the nine models we tried, OLIV makes the fewest mistakes on Thai mixed with English. On plain Thai, some others are as good or better. [See all the numbers](benchmark/oliv-x1.md)
 
 <img src="docs/img/mascot/love.webp" alt="" width="104" align="right">
 
@@ -92,6 +96,7 @@ Most things are quick to fix.
 | What happens | What to do |
 |---|---|
 | Nothing is typed | Open OLIV. The Home page says what's missing, usually one of the three permissions. |
+| OLIV says no voice was heard | Move closer to the microphone and say it again. Still nothing? Choose another microphone in **Settings**. |
 | OLIV says it couldn't paste | Your text is already copied. Press **⌘V**. |
 | The download stopped | It goes on by itself when the internet is back. If it doesn't, press the button on the Home page. It picks up where it left off. |
 | There isn't enough space | Make some room, then try again. If an older OLIV left files behind, OLIV offers to remove them for you. |

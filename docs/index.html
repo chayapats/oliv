@@ -28,6 +28,7 @@
 <script>
 (function(){var r=document.documentElement,l=null,t=null;
 try{l=localStorage.getItem('oliv-lang');t=localStorage.getItem('oliv-theme')}catch(e){}
+l=(/[?&]lang=(en|th)\b/.exec(location.search)||[])[1]||l; /* README.th.md links to ?lang=th */
 if(l!=='th')l='en'; /* English until someone picks Thai */
 r.setAttribute('data-lang',l);r.setAttribute('lang',l);if(t==='dark'||t==='light')r.setAttribute('data-theme',t);})();
 </script>
@@ -152,6 +153,7 @@ details ul{padding-left:22px}
 @media (max-width:620px){.with img{width:70px}}
 .tips p{color:var(--ink2);margin-top:4px;font-size:17px}
 .two{display:grid;grid-template-columns:1fr 1.1fr;gap:52px;align-items:center}
+.watch video{display:block;width:100%;height:auto;aspect-ratio:16/9;margin-top:28px;border-radius:22px;background:#2A1160;box-shadow:var(--shade)}
 @media (max-width:820px){.two{grid-template-columns:1fr;gap:28px}}
 kbd{font:inherit;font-size:.9em;font-weight:600;background:var(--panel);border:1px solid var(--line);border-bottom-width:3px;border-radius:7px;padding:1px 8px;white-space:nowrap}
 
@@ -221,6 +223,13 @@ footer p{flex-basis:100%;max-width:90ch}
     </div>
   </div>
   <button class="again" id="again" type="button" hidden><span class="en">Play it again</span><span class="th">ดูอีกครั้ง</span></button>
+</div></section>
+
+<section id="watch" class="watch"><div class="wrap">
+  <h2><span class="en">See it in 20 seconds</span><span class="th">ดูวิธีใช้ใน 20 วินาที</span></h2>
+  <p class="lede"><span class="en">OLIV forgets to switch the keyboard to Thai, again. So it holds the key and says the sentence instead.</span><span class="th">OLIV ลืมเปลี่ยนภาษาแป้นพิมพ์อีกแล้ว <span class="nw">เลยกดปุ่มค้างไว้</span> <span class="nw">แล้วพูดเอาแทน</span></span></p>
+  <video class="en" controls preload="none" playsinline width="1280" height="720" poster="video/poster-en.webp" src="video/demo-en.mp4" aria-label="The OLIV demo, 20 seconds, spoken in Thai with English captions"></video>
+  <video class="th" controls preload="none" playsinline width="1280" height="720" poster="video/poster-th.webp" src="video/demo-th.mp4" aria-label="คลิปสาธิต OLIV ยาว 20 วินาที เสียงภาษาไทย มีคำบรรยาย"></video>
 </div></section>
 
 <section id="start"><div class="wrap">
@@ -309,6 +318,7 @@ footer p{flex-basis:100%;max-width:90ch}
   <a href="https://github.com/chayapats/oliv/blob/main/CHANGELOG.md"><span class="en">What’s new</span><span class="th">มีอะไรใหม่</span></a>
   <a href="https://github.com/chayapats/oliv/releases"><span class="en">All versions</span><span class="th">ทุกเวอร์ชัน</span></a>
   <a href="https://huggingface.co/chayapats/oliv-x1"><span class="en">The OLIV X1 model</span><span class="th">โมเดล OLIV X1</span></a>
+  <a href="https://github.com/chayapats/oliv/blob/main/benchmark/oliv-x1.md"><span class="en">How well it hears</span><span class="th">ผลทดสอบ</span></a>
   <a href="https://github.com/chayapats/oliv/blob/main/SECURITY.md"><span class="en">Security</span><span class="th">ความปลอดภัย</span></a>
   <p><span class="en">The app is open source under the MIT licence. OLIV X1 is built on Typhoon Whisper Turbo by SCB 10X, which builds on OpenAI’s Whisper, and on Google’s Gemma; the model has its own page and licence.</span><span class="th">ตัวแอปเป็นโอเพนซอร์ส ใช้สัญญาอนุญาต MIT ส่วน OLIV X1 สร้างต่อจาก Typhoon Whisper Turbo ของ SCB 10X ซึ่งต่อยอดมาจาก Whisper ของ OpenAI และจาก Gemma ของ Google ตัวโมเดลมีหน้าและสัญญาอนุญาตของตัวเอง</span></p>
 </div></footer>
@@ -318,7 +328,7 @@ footer p{flex-basis:100%;max-width:90ch}
 var root=document.documentElement,$=function(id){return document.getElementById(id)};
 function save(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 var langs=[].slice.call(document.querySelectorAll('.lang button'));
-function show(l){root.setAttribute('data-lang',l);root.setAttribute('lang',l);langs.forEach(function(b){b.setAttribute('aria-pressed',String(b.getAttribute('data-set')===l))})}
+function show(l){root.setAttribute('data-lang',l);root.setAttribute('lang',l);langs.forEach(function(b){b.setAttribute('aria-pressed',String(b.getAttribute('data-set')===l))});[].forEach.call(document.querySelectorAll('video'),function(v){v.pause()})}
 langs.forEach(function(b){b.onclick=function(){var l=b.getAttribute('data-set');show(l);save('oliv-lang',l)}});
 show(root.getAttribute('data-lang'));
 $('theme').onclick=function(){var dark=(root.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark';var t=dark?'light':'dark';root.setAttribute('data-theme',t);save('oliv-theme',t)};

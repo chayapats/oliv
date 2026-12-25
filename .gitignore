@@ -20,6 +20,7 @@ benchmark/*
 !benchmark/.gitignore
 !benchmark/.env.example
 !benchmark/README.md
+!benchmark/oliv-x1.md
 !benchmark/contextasr.md
 !benchmark/speakers.md
 !benchmark/dictation-transcriber.md

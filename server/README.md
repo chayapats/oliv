@@ -18,6 +18,11 @@ One small HTTPS API for the Mac, Linux and Windows clients, with a separate key 
 
 <br>
 
+> **This server doesn't run OLIV X1 yet.** It runs Typhoon Whisper Turbo and a
+> text-only Gemma cleanup, so its text can differ from what the Mac app types on
+> its own. The [OLIV X1 measurements](../benchmark/oliv-x1.md) are of the Mac app,
+> not of this server.
+
 The OLIV server runs speech-to-text and the Thai/English cleanup once, on a GPU
 box you control, instead of on every laptop or phone. Point the OLIV clients
 (Mac, Linux, Windows, iPhone) at it, each with its own API key.
@@ -28,8 +33,8 @@ and you decide how the API is reached from outside.
 
 ## Highlights
 
-- 🖥️ **One server, every device.** The Mac app's OLIV API engine and the Linux and Windows clients all speak the same [HTTP contract](docs/PUBLIC-API.md).
-- 🇹🇭 **The same text as the Mac.** The deterministic text core (Thai segmentation, built-in dictionary, Thai numbers, sound-alike matching) is the same `oliv-text-core` crate the Mac app runs.
+- 🖥️ **One server, every device.** The Mac app (with **A server** chosen in Settings) and the Linux and Windows clients all speak the same [HTTP contract](docs/PUBLIC-API.md).
+- 🇹🇭 **The same text rules as the Mac.** Thai segmentation, the built-in dictionary, Thai numbers and sound-alike matching come from `oliv-text-core`, the crate the Mac app also uses. The speech and language models differ.
 - 🔑 **A key per device.** Each key has its own scopes, expiry and rate limits and can be revoked without a restart. Only SHA-256 hashes are stored.
 - 📖 **A Dictionary that follows you.** Your personal names and terms sync across devices ([docs/DICTIONARY.md](docs/DICTIONARY.md)).
 - 🔒 **Locked to loopback.** Models and the dashboard bind 127.0.0.1. The API binds loopback or one private overlay address, and you choose the TLS ingress.
@@ -86,7 +91,7 @@ The deterministic text core (Thai segmentation, built-in dictionary, Thai
 numbers, phonetic matching, user dictionary, the cleanup guards against other
 scripts and rewritten Thai speech) is the `oliv-text-core` crate in
 [`../rust/crates/oliv-text-core`](../rust/crates/oliv-text-core), shared with
-the Mac app's local engine, so the server and the Mac produce the same text.
+the Mac app's local engine. The rules are the same on both; the models are not.
 The server is not a member of the `rust/` Cargo workspace and keeps its own
 `Cargo.lock`.
 
@@ -223,16 +228,16 @@ Pick one:
 Whichever you choose, keep `/v1/status`, the model ports and the dashboard off
 the public ingress.
 
-Then point each client at your server: in the Mac app, Settings ▸ Cloud
-services ▸ Enable OLIV API, with your server URL and that device's key; in the
-Windows and Linux clients, `[server] url` and `token` in their `config.toml`
-(see [docs/PUBLIC-API.md](docs/PUBLIC-API.md)).
+Then point each client at your server: in the Mac app, open Settings, choose
+**A server**, enter your server's address and that device's key, and press
+**Test and use this server**; in the Windows and Linux clients, set `[server]
+url` and `token` in their `config.toml` (see [docs/PUBLIC-API.md](docs/PUBLIC-API.md)).
 
 ## Free trial
 
-Off by default. It lets people try OLIV without you issuing each key: the
-iPhone app's **Start free trial** button and the page at `/try` both call
-`vm/trial_keys.py`, which creates a short, low-limit key through `oliv-keys`.
+Off by default. It lets people try OLIV without you issuing each key: the page
+at `/try`, or a client that calls `/try/key`, asks `vm/trial_keys.py`, which
+creates a short, low-limit key through `oliv-keys`.
 
 1. Create `~/oliv/trial.json`. Only the fields you want to change are needed:
 

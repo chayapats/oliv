@@ -30,7 +30,7 @@ is provisioned, and `https://oliv.example.com` otherwise.
 3. Copy the key from the result page before closing it; it is shown only once.
    Send the URL and key to the device owner over a private channel.
 4. The client puts the URL in `server.url` and the key in `server.token`
-   (Windows/Linux), or in Settings ▸ Cloud services ▸ OLIV API (Mac).
+   (Windows/Linux), or in Settings under **A server** (Mac).
 
 | Scope | Use |
 |---|---|
