@@ -612,7 +612,7 @@ fn sum_ratio(rows: &[&Value], key: &str, den: Option<&str>) -> Option<f64> {
         };
         (a.0 + r[key][0].as_u64().unwrap_or(0), a.1 + d)
     });
-    (d > 0).then(|| n as f64 / d as f64)
+    (d > 0).then_some(n as f64 / d as f64)
 }
 
 /// `K/N`: keep utterances whose sha256(seed:id) falls in shard K of N.
