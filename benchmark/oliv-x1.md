@@ -37,18 +37,18 @@ the 2.51 % they published.
 |---|---:|---:|
 | Typhoon Whisper large-v3 | **2.38** | 4.21 |
 | Lomasub-open | 2.51 | **3.60** |
-| **OLIV 0.3.2** | **2.70** | **6.30** |
+| **OLIV 0.3.2** | **2.63** | **6.28** |
 | Pathumma large-v3 | 2.83 | 5.55 |
 | Typhoon Whisper Turbo | 2.95 | 4.65 |
 | Qwen3-ASR 1.7B | 3.04 | 6.34 |
-| OLIV 0.3.1 | 4.11 | 6.26 |
+| OLIV 0.3.1 | 4.04 | 6.26 |
 | Whisper large-v3 | 4.69 | 10.48 |
 | Whisper large-v3 Turbo | 9.79 | 15.40 |
 
 OLIV 0.3.1 answered nothing at all to 7 of the 495 read clips, because they were
 recorded very quietly. That is what 0.3.2 mends, see [Quiet voices and
 noise](#quiet-voices-and-noise). Drawing the clips again at random moves OLIV
-0.3.2 between 2.4 and 3.1 on FLEURS, and between 5.9 and 6.8 on TVSpeech.
+0.3.2 between 2.3 and 3.0 on FLEURS, and between 5.8 and 6.7 on TVSpeech.
 
 ## Thai mixed with English
 
@@ -69,7 +69,7 @@ English words in them. Every model heard the same pieces.
 | Qwen3-ASR 1.7B | 19.1 / 15.1 | 85 % / 71 % | 9.1 / 4.4 |
 | Whisper large-v3 Turbo | 23.5 / 13.4 | 65 % / 51 % | 19.7 / 8.6 |
 
-OLIV 0.3.2 writes the same texts as 0.3.1 on both sets, but for one space.
+OLIV 0.3.2 writes the same texts as 0.3.1 on both sets.
 
 "Missed" means the word was not there in English letters. Many models write
 English words in Thai letters: ดีพลอย for deploy. The first two columns count that
@@ -151,10 +151,10 @@ After a while without dictating, OLIV gives most of it back. OLIV 0.3.1 kept
 - **The app's own engine.** Every recording went through the same steps as when
   you hold the key: speech model, second listen, tidying, numbers, spelling. No
   personal words were added.
-- **Where.** FLEURS and TVSpeech with 0.3.2, the mixed sets, speed and memory: on
-  a Mac. FLEURS and TVSpeech with 0.3.1, and quiet voices and noise: OLIV's engine
-  for Linux, with the same models. It gives the same text but for rounding: with
-  0.3.2, 2.70 on FLEURS as on the Mac, and 6.25 on TVSpeech against 6.30.
+- **Where.** On a Mac, but for two things: TVSpeech with 0.3.1, and quiet voices and
+  noise. Those ran on OLIV's engine for Linux, with the same models. It gives the
+  same text but for rounding: with 0.3.2, 2.69 on FLEURS against 2.63 on the Mac,
+  and 6.24 on TVSpeech against 6.28.
 - **Letters wrong** is the character error rate. FLEURS and TVSpeech: the average
   over clips, by Lomasub's rules, taking the better of the corrected and the
   original answer. Mixed sets: all clips together.
