@@ -103,19 +103,23 @@ listens for a voice, and makes a quiet one louder before the models hear it.
 
 | | OLIV 0.3.1 | OLIV 0.3.2 |
 |---|---:|---:|
-| Very quiet voice (−50 dB): letters wrong | 89 % | 7 % |
+| Very quiet voice (−50 dB): letters wrong | 89 % | 6 % |
 | Very quiet voice (−50 dB): nothing typed | 141 of 153 | 0 of 153 |
-| One short word in six seconds of silence: nothing typed | 34 of 138 | 2 of 138 |
-| Doors, dogs, traffic, nobody speaking: made-up words typed | 244 of 250 | 23 of 250 |
+| One short word in six seconds of silence: nothing typed | 34 of 138 | 1 of 138 |
+| Doors, dogs, traffic, nobody speaking: made-up words typed | 244 of 250 | 24 of 250 |
 | Fans, hum, empty rooms: made-up words typed | 75 of 75 | 0 of 75 |
 
 The voices are clips of the four sets above, turned down. The noises come from
 [RIRS_NOISES](https://www.openslr.org/28/). We chose the settings on other clips
-and other noises than these, except for the last row.
+and other noises than these, except for the last row. One late correction, for
+the rumble of a car, was checked on all of them.
 
-What it doesn't solve: a fan as loud as your voice. Six in ten letters are wrong
-then, in both versions, and 0.3.2 types nothing more often (11 of 153 clips,
-against 3).
+What it doesn't solve:
+
+- **A fan as loud as your voice.** Six in ten letters are wrong then, in both
+  versions, and 0.3.2 types nothing more often (10 of 153 clips, against 3).
+- **A rumble much louder than your voice.** A third of the letters are wrong at
+  10 dB more, and 0.3.2 types nothing for 9 of 183 clips, against 2.
 
 ## Speed
 
@@ -140,7 +144,7 @@ takes longer, 5.6 s on the MacBook Air.
 | MacBook Air M1, 8 GB, OLIV 0.3.1 | 2.3 GB | 2.5 GB |
 
 After a while without dictating, OLIV gives most of it back. OLIV 0.3.1 kept
-about 1 MB for every dictation until you quit it; 0.3.2 doesn't.
+1 MB or more of every dictation until you quit it; 0.3.2 doesn't.
 
 ## How it was measured
 
