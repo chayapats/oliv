@@ -868,7 +868,7 @@ final class DictationController {
                     } else {
                         outcome = if !text.isEmpty {
                             DictationController.paste(text, with: injector)
-                        } else if Double(samples.count) >= Self.longEnoughToSpeak * AudioCapture.targetSampleRate {
+                        } else if Self.heardNobody(result, samples: samples.count) {
                             .nothingHeard
                         } else {
                             .nothingToDo
@@ -985,8 +985,11 @@ final class DictationController {
         hud?.notice(text, systemImage: symbol, duration: duration)
     }
 
-    /// Seconds: a shorter hold without a word is a slip of the finger.
-    private nonisolated static let longEnoughToSpeak = 1.5
+    /// No voice in the recording, or only a noise. Text that was heard and
+    /// refused is not that. A hold under 1.5 seconds is a slip of the finger.
+    nonisolated static func heardNobody(_ result: DictationResult, samples: Int) -> Bool {
+        ["silent", "noise"].contains(result.gateReason) && Double(samples) >= 1.5 * AudioCapture.targetSampleRate
+    }
 
     /// A notice that asks for something.
     private func tell(_ notice: HUDNotice) {

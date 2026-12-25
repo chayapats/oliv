@@ -172,6 +172,20 @@ final class HUDNoticeTests: XCTestCase {
         XCTAssertEqual(HUDNotice.textCopied.text, "It’s copied. Press ⌘V")
         XCTAssertEqual(HUDNotice.notTranscribed("The key was refused.").text, "The key was refused.")
     }
+
+    /// Only when nobody spoke: a text OLIV refused needs no step closer.
+    func testNoVoiceIsSaidOnlyWhenThereWasNone() {
+        func heardNobody(_ reason: String, seconds: Double = 2) -> Bool {
+            DictationController.heardNobody(
+                DictationResult(raw: "", final: "", tSTT: 0, tCleanup: 0, llmRan: false,
+                                gateReason: reason, guardrailFlag: "", cleanupError: nil, noSpeech: true),
+                samples: Int(seconds * AudioCapture.targetSampleRate))
+        }
+        XCTAssertTrue(heardNobody("silent"))
+        XCTAssertTrue(heardNobody("noise"))
+        XCTAssertFalse(heardNobody("silent", seconds: 1))
+        for reason in ["hallucination", "too_long", "no_speech", ""] { XCTAssertFalse(heardNobody(reason), reason) }
+    }
 }
 
 final class LaunchHistoryTests: XCTestCase {

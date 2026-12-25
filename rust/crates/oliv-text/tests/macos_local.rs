@@ -98,6 +98,15 @@ fn a_loud_key_does_not_keep_a_quiet_voice_quiet() {
     assert!(samples.iter().all(|x| x.abs() <= 1.0));
 }
 #[test]
+fn a_rumble_louder_than_the_voice_does_not_hide_it() {
+    // A car: 40 Hz, 12 dB over the voice.
+    let mut samples = spoken(2.0, 0.1);
+    for (i, sample) in samples.iter_mut().enumerate() {
+        *sample += (i as f32 * 40.0 * std::f32::consts::TAU / 16_000.0).sin() * 0.12;
+    }
+    assert!(audio::voice(&samples).is_some());
+}
+#[test]
 fn voice_check_answers_like_the_original() {
     // Silero VAD 6.3 (PyTorch) on the same samples, every fourth piece; ours
     // has its weights rounded to 16 bits.

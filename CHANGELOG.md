@@ -9,13 +9,13 @@ so keep entries short and free of jargon. Headings, bullets, **bold**, links and
 ## [Unreleased]
 
 - **Speak softly, OLIV still hears you.** A quiet voice, or one short word in a
-  long hold, used to give no text at all. Now OLIV listens for a voice, however
-  quiet, and makes it louder before it writes.
+  long hold, often gave no text at all. Now OLIV listens for a voice, even a very
+  quiet one, and makes it louder before it writes.
 - **A noise is not a word.** Hold the key without speaking next to a fan, a dog or
-  a keyboard, and OLIV used to type "อืม" or "อันนี้ อันนี้". Now it almost always types
-  nothing, and tells you that it heard no voice.
+  a keyboard, and OLIV used to type "อืม" or "อันนี้ อันนี้". Now it types nothing nine
+  times out of ten, and tells you that it heard no voice.
 - **Uses less memory over a long day.** OLIV kept every recording in memory until
-  you quit it, about 1 MB each. Now it lets go of them right away.
+  you quit it, 1 MB or more each. Now it lets go of them right away.
 
 ## [0.3.1] — 2026-12-24
 
