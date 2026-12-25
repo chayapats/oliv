@@ -243,16 +243,24 @@ pub fn finish(
 }
 
 /// `after` when it starts with an item of a list, with the numbers that follow
-/// those at the end of `before`: the polisher counts every part from one.
+/// those at the end of `before`: the polisher counts every part from one. A list
+/// that starts further on in `after` keeps its numbers.
 fn list_goes_on(before: &str, after: &str) -> Option<String> {
     fn number(line: &str) -> Option<usize> {
         Some(x1_cleanup::item_number(line)?.0)
     }
     let first = number(after)?;
     let last = before.lines().last().and_then(number).unwrap_or(0);
-    let more = (last + 1).saturating_sub(first);
+    let mut more = (last + 1).saturating_sub(first);
+    let mut seen = 0;
     let lines = after.lines().map(|line| match number(line) {
-        Some(n) => format!("{}{}", n + more, line.trim_start_matches(char::is_numeric)),
+        Some(n) => {
+            if n <= seen {
+                more = 0;
+            }
+            seen = n;
+            format!("{}{}", n + more, line.trim_start_matches(char::is_numeric))
+        }
         None => line.to_owned(),
     });
     Some(lines.collect::<Vec<_>>().join("\n"))
@@ -299,8 +307,12 @@ impl Part {
         self.out.breaks.1 = next.out.breaks.1;
         let (all, next) = (&mut self.out.outcome, next.out.outcome);
         let text = next.final_text.trim();
-        let list = list_goes_on(&all.final_text, text);
-        let between = match breaks.matches('\n').count() {
+        let lines = breaks.matches('\n').count();
+        // Numbers that no model wrote were spoken, and a new paragraph starts anew.
+        let list = (next.llm_ran && lines < 2)
+            .then(|| list_goes_on(&all.final_text, text))
+            .flatten();
+        let between = match lines {
             0 if list.is_none() => " ",
             0 | 1 => "\n",
             _ => "\n\n",
@@ -373,6 +385,12 @@ mod tests {
             ("ซื้อของดังนี้", "1. ข้าว\n2. น้ำ", Some("1. ข้าว\n2. น้ำ")),
             ("1. ข้าว\n2. น้ำ", "ขอบคุณครับ", None),
             ("ราคา", "3.5 บาท", None),
+            // Only the list that goes on, not one that starts after it.
+            (
+                "1. Milk\n2. Eggs",
+                "1. Soap\n2. Sponges\n\n1. Call home\n2. Rest",
+                Some("3. Soap\n4. Sponges\n\n1. Call home\n2. Rest"),
+            ),
         ] {
             assert_eq!(
                 list_goes_on(before, after).as_deref(),
@@ -419,6 +437,27 @@ mod tests {
                 .into_iter()
                 .map(|(text, breaks)| part(text, text, breaks));
             let joined = Part::join(parts.collect(), |_, _, _| None);
+            assert_eq!(joined.out.outcome.final_text, whole);
+        }
+    }
+
+    #[test]
+    fn a_new_paragraph_and_the_words_as_spoken_keep_their_numbers() {
+        for (polished, breaks, whole) in [
+            (true, "", "1. milk\n2. eggs"),
+            (true, "\n", "1. milk\n2. eggs"),
+            (true, "\n\n", "1. milk\n\n1. eggs"),
+            (false, "", "1. milk 1. eggs"),
+            (false, "\n", "1. milk\n1. eggs"),
+        ] {
+            let mut parts = vec![
+                part("", "1. milk", ("", breaks)),
+                part("", "1. eggs", ("", "")),
+            ];
+            for part in &mut parts {
+                part.out.outcome.llm_ran = polished;
+            }
+            let joined = Part::join(parts, |_, _, _| None);
             assert_eq!(joined.out.outcome.final_text, whole);
         }
     }
