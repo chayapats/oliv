@@ -52,7 +52,7 @@ That's all! OLIV now works in your other apps too, even without internet. Click 
 
 **Lost a text?** Click the little microphone in the menu bar at the top of your screen and choose **Open OLIV**. Your last 10 texts are on the Home page, ready to copy.
 
-**How well does it hear?** Of the nine models we tried, OLIV makes the fewest mistakes on Thai mixed with English. On plain Thai, some others are as good or better. [See all the numbers](benchmark/oliv-x1.md)
+**How well does it hear?** Of the nine models we tried, OLIV is the best at keeping English words in English when you mix them into Thai. On the Thai itself, some others are as good or better. [See all the numbers](benchmark/oliv-x1.md)
 
 <img src="docs/img/mascot/love.webp" alt="" width="104" align="right">
 

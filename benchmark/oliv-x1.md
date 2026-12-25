@@ -12,9 +12,11 @@ Measured on 24 and 25 December 2026 with OLIV 0.3.1 and 0.3.2.
 
 ## In short
 
-- **Thai mixed with English is where OLIV does best.** On short pieces of Thai YouTube
-  it writes the fewest wrong letters of the nine models we tried. It misses about
-  a quarter of the English words. The next best one misses 40 to 47 %.
+- **OLIV is best at keeping your English in English.** On short pieces of Thai
+  YouTube it missed about a quarter of the English words. The next best of the
+  nine models we tried missed 40 to 47 %. With those words counted, it wrote the
+  fewest wrong letters.
+- **Leave the English out, and others hear the Thai part as well or better.**
 - **On plain Thai it doesn't lead.** On sentences read aloud it is level with the
   good open models. On television it makes more mistakes than several of them.
 - **It is quick, on your own Mac.** Half a second for a sentence on an M4 Pro, one
@@ -54,24 +56,27 @@ There is no public test for this that we know of, so we cut two sets from Thai
 YouTube videos: 191 pieces of everyday talk, and 213 pieces that each have
 English words in them. Every model heard the same pieces.
 
-| Model | Everyday talk | Mixed pieces | English words missed, everyday talk | English words missed, mixed pieces |
-|---|---:|---:|---:|---:|
-| **OLIV 0.3.1, the whole app** | **7.1** | **4.5** | **25 %** | **22 %** |
-| OLIV's speech model alone | 7.4 | 5.0 | 29 % | 26 % |
-| VISAI OpenSpeech | 9.0 | 7.4 | 40 % | 47 % |
-| Lomasub-open | 10.8 | 8.3 | 50 % | 53 % |
-| PoopeyASR 50M | 11.0 | 9.3 | 61 % | 58 % |
-| Typhoon Whisper Turbo | 15.0 | 12.4 | 71 % | 67 % |
-| Whisper large-v3 | 15.2 | 10.3 | 45 % | 52 % |
-| Pathumma large-v3 | 18.5 | 15.3 | 80 % | 79 % |
-| Qwen3-ASR 1.7B | 19.1 | 15.1 | 85 % | 71 % |
-| Whisper large-v3 Turbo | 23.5 | 13.4 | 65 % | 51 % |
+| Model | Letters wrong: everyday / mixed | English words missed: everyday / mixed | Thai part only, letters wrong: everyday / mixed |
+|---|---:|---:|---:|
+| **OLIV 0.3.1, the whole app** | **7.1 / 4.5** | **25 % / 22 %** | 7.3 / 3.2 |
+| OLIV's speech model alone | 7.4 / 5.0 | 29 % / 26 % | **5.5** / 3.3 |
+| VISAI OpenSpeech | 9.0 / 7.4 | 40 % / 47 % | 5.9 / 3.1 |
+| Lomasub-open | 10.8 / 8.3 | 50 % / 53 % | 6.1 / **2.1** |
+| PoopeyASR 50M | 11.0 / 9.3 | 61 % / 58 % | 7.1 / 4.0 |
+| Typhoon Whisper Turbo | 15.0 / 12.4 | 71 % / 67 % | 6.9 / 3.5 |
+| Whisper large-v3 | 15.2 / 10.3 | 45 % / 52 % | 13.6 / 5.6 |
+| Pathumma large-v3 | 18.5 / 15.3 | 80 % / 79 % | 8.5 / 3.4 |
+| Qwen3-ASR 1.7B | 19.1 / 15.1 | 85 % / 71 % | 9.1 / 4.4 |
+| Whisper large-v3 Turbo | 23.5 / 13.4 | 65 % / 51 % | 19.7 / 8.6 |
 
-OLIV 0.3.2 writes the same texts as 0.3.1 on both sets.
+OLIV 0.3.2 writes the same texts as 0.3.1 on both sets, but for one space.
 
 "Missed" means the word was not there in English letters. Many models write
-English words in Thai letters: ดีพลอย for deploy. That counts as missed here,
-though a reader would understand it.
+English words in Thai letters: ดีพลอย for deploy. The first two columns count that
+as wrong, though a reader would understand it. The third column takes anything
+for an English word, and so looks at the Thai around it only. There, tidying
+costs the whole app some points: hesitations and doubled words that it takes out
+count as wrong in that column, and in no other.
 
 **Read this table with care.** We have an advantage in it:
 
@@ -85,7 +90,8 @@ though a reader would understand it.
 - The right answers for the mixed pieces are the videos' own captions. Those for
   everyday talk were settled by comparing five transcripts, one of them from an
   OLIV speech model, not by a person listening. Unclear clips were dropped.
-- Hesitations, doubled words, and digits against number words count for nobody.
+- In the first two columns, hesitations, doubled words, and digits against number
+  words count for nobody.
 
 We can't share the clips, because the videos belong to the people who made them. A test with
 new sentences and new voices, which OLIV has never met, is being prepared.
@@ -113,23 +119,25 @@ against 3).
 
 ## Speed
 
-From letting go of the key until the text is there, OLIV 0.3.1:
+From letting go of the key until the text is there, the middle value:
 
 | You spoke for | M4 Pro | MacBook Air M1, 8 GB |
 |---|---:|---:|
-| under 5 seconds | 0.2–0.4 s | 0.7–1.7 s |
-| 5 to 10 seconds | 0.4–0.5 s | 1.7–3.1 s for 7 to 13 seconds |
-| 10 to 30 seconds | 0.6–0.8 s | not measured |
+| up to 5 seconds | 0.3 s | 0.7–1.7 s |
+| 5 to 10 seconds | 0.5 s | 1.7–3.1 s for 7 to 13 seconds |
+| 10 to 20 seconds | 0.8 s | not measured |
+| 20 to 28 seconds | 1.5 s | not measured |
 
-M4 Pro: the middle value of each set, 1,012 clips. MacBook Air: 20 clips. The very first sentence
-after opening OLIV takes longer, 5.6 s on the MacBook Air.
+M4 Pro: OLIV 0.3.2, 643 clips; 0.3.1 is just as quick. MacBook Air: OLIV 0.3.1, 20
+clips, the quickest and the slowest. The very first sentence after opening OLIV
+takes longer, 5.6 s on the MacBook Air.
 
 ## Memory
 
 | | In use | Highest |
 |---|---:|---:|
-| M4 Pro | 2.3–2.6 GB | 2.7–2.9 GB |
-| MacBook Air M1, 8 GB | 2.3 GB | 2.5 GB |
+| M4 Pro, OLIV 0.3.2, 495 dictations in a row | 2.3–2.5 GB | 2.7 GB |
+| MacBook Air M1, 8 GB, OLIV 0.3.1 | 2.3 GB | 2.5 GB |
 
 After a while without dictating, OLIV gives most of it back. OLIV 0.3.1 kept
 about 1 MB for every dictation until you quit it; 0.3.2 doesn't.
@@ -139,10 +147,10 @@ about 1 MB for every dictation until you quit it; 0.3.2 doesn't.
 - **The app's own engine.** Every recording went through the same steps as when
   you hold the key: speech model, second listen, tidying, numbers, spelling. No
   personal words were added.
-- **Where.** The mixed sets, speed and memory: on a Mac. FLEURS, TVSpeech, and
-  quiet voices and noise: OLIV's engine for Linux, with the same models. It gives the same
-  text but for rounding: on FLEURS 4.11 against 4.04 on the Mac, on the two mixed
-  sets 7.2 and 4.6 against 7.1 and 4.5.
+- **Where.** FLEURS and TVSpeech with 0.3.2, the mixed sets, speed and memory: on
+  a Mac. FLEURS and TVSpeech with 0.3.1, and quiet voices and noise: OLIV's engine
+  for Linux, with the same models. It gives the same text but for rounding: 0.3.2
+  makes 2.70 on FLEURS with both.
 - **Letters wrong** is the character error rate. FLEURS and TVSpeech: the average
   over clips, by Lomasub's rules, taking the better of the corrected and the
   original answer. Mixed sets: all clips together.
