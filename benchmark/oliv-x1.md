@@ -51,7 +51,7 @@ recorded very quietly. That is what 0.3.2 mends, see [Quiet voices and
 noise](#quiet-voices-and-noise). Drawing the clips again at random moves OLIV
 0.3.2 between 2.3 and 3.0 on FLEURS, and between 5.8 and 6.7 on TVSpeech.
 
-OLIV 0.3.3 writes the same texts as 0.3.2 for recordings of up to 28 seconds. On
+For clips of up to 28 seconds, OLIV 0.3.3 writes the same texts as 0.3.2. On
 our engine for Linux it comes to 2.69 on FLEURS, as before, and to 6.17 on
 TVSpeech, against 6.24. There, 251 of the 570 clips are longer than that.
 
