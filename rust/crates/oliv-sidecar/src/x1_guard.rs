@@ -267,23 +267,42 @@ fn wish<'a>(
     static BESIDE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"ส่วน|แล้ว(?:ก็|$|\s)|และ|กับ").unwrap());
 
+    static POLITE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[\s,.]|ที?(?:นะ)?(?:ครับ|คับ|ค่ะ|คะ)|ที\s|ด้วย)+").unwrap());
+
     let from = from + OPENING.find(&before[from..]).map_or(0, |m| m.end());
     let edit = (edits.iter()).find(|e| e.gone.start <= from && from < e.gone.end)?;
     let rest = &before[from..];
-    let gone = whole_words(rest, edit.gone.end - from);
+    // Letters of `เปลี่ยน` that were kept may be those of the word after what went:
+    // `เ` of `เปลี่ยนเป็นนมโอ๊ต เวลาส่งงาน`.
+    let shared = before.get(first.len()..edit.gone.start).unwrap_or("");
+    let went = &before[..edit.gone.end];
+    let end = went.strip_suffix(shared).unwrap_or(went).len();
+    let gone = whole_words(rest, end.saturating_sub(from));
+    // The next change is of this wish if nothing else was said between them.
+    let replaced =
+        |said: &str| !BESIDE.is_match(said) && word_ends(without_ending(said)).count() <= 3;
     let mut wanted = gone;
     for cue in CUE.find_iter(gone) {
         let (said, later) = (&rest[..cue.start()], &rest[cue.end()..]);
+        if said.is_empty() && cue.as_str().starts_with("ไม่") {
+            continue; // `เปลี่ยนเป็นไม่เอาวาซาบิ`
+        }
         if said.len() < wanted.len() {
             wanted = said;
         }
         let start = |s: &str| letters(s).into_iter().take(2).collect::<Vec<_>>();
         let instead = match cue.as_str() {
-            CHANGE => !BESIDE.is_match(said),
+            CHANGE => replaced(said),
             // `เปลี่ยนเป็นสีเทา ไม่ใช่สีขาว` may name what was to be changed once more.
             "ไม่ใช่" | "ไม่เอา" => {
                 let not = without_ending(later.split_whitespace().next().unwrap_or(""));
-                !not.is_empty() && times(first, not) == 0
+                later.starts_with(' ') && !not.is_empty() && times(first, not) == 0
+            }
+            // `ขอโทษทีครับ` is mostly said to be polite.
+            "ขอโทษ" => {
+                let polite = POLITE.find(later).map_or(0, |m| m.end());
+                start(said) == start(&later[polite..])
             }
             pause if HESITATION.is_match(pause) => start(said) == start(later),
             _ => !without_ending(later).is_empty(),
@@ -293,7 +312,7 @@ fn wish<'a>(
         }
     }
     let (wanted, kept) = (without_ending(wanted), rest[gone.len()..].trim_start());
-    let again = kept.starts_with(wanted) || kept.starts_with(CHANGE) && !BESIDE.is_match(gone);
+    let again = kept.starts_with(wanted) || kept.starts_with(CHANGE) && replaced(gone);
     (!letters(wanted).is_empty() && !again).then_some((wanted, kept, edit))
 }
 
@@ -317,7 +336,7 @@ fn without_ending(text: &str) -> &str {
         Regex::new(&format!(
             concat!(
                 r"^(?:\W|{}|นะ|น่ะ|เนอะ|ครับ|คับ|ค้าบ|ฮะ|ค่ะ|คะ|ค่า|จ้ะ|จ้า|ที|ด้วย|หน่อย|แทน|ดีกว่า|แล้ว|ละ|กัน|ก็|ได้|และ|กับ",
-                r"|ไป|เลย|ไหม|มั้ย|ตามนี้|ขอบคุณ|ขอโทษ|ว่า|คือ|แบบ)+$",
+                r"|ไป|เลย|ไหม|มั้ย|เถอะ|ตามนี้|ตาม|นี้|ขอบคุณ|ขอโทษ|ว่า|คือ|แบบ)+$",
             ),
             HESITATES,
         ))
@@ -345,11 +364,13 @@ fn times(text: &str, wanted: &str) -> usize {
             let words = &text[ends[i]..*end];
             let (count, said) = amounts(words);
             // `ชาเย็น` is no hour where nothing is counted.
+            let (said, meant) = match counted.is_empty() {
+                true => (words, wanted),
+                false => (said.as_str(), meant.as_str()),
+            };
             count == counted
-                && match counted.is_empty() {
-                    true => unlike(words, wanted) < 0.35,
-                    false => unlike(&said, &meant) < 0.35,
-                }
+                && sound::sound_apart(said, meant) <= 0.2
+                && sound::vowel_apart(said, meant) < 0.35
         });
         found += usize::from(here.is_some());
         i += here.map_or(1, |more| more + 1);
@@ -680,6 +701,20 @@ mod tests {
             ("ขอลาเต้แก้วนึงครับ เปลี่ยนเป็นนมโอ๊ต ขอโทษทีครับ", "ขอลาเต้แก้วนึงครับ"),
             ("ขอลาเต้ เปลี่ยนเป็นนมโอ๊ต ไม่เอาหวาน", "ขอลาเต้ ไม่เอาหวาน"),
             ("ส่งทางไลน์ เปลี่ยนเป็นอีเมล ไม่เอาไลน์แล้ว", "ส่งทางไลน์"),
+            ("สั่งซูชิเซตใหญ่ เปลี่ยนเป็นไม่เอาวาซาบิ", "สั่งซูชิเซตใหญ่"),
+            // More is said after it.
+            (
+                "ขอลาเต้แก้วหนึ่งครับ เปลี่ยนเป็นนมโอ๊ต ขอโทษทีครับ เวลาส่งงานเปลี่ยนเป็นวันศุกร์นะครับ",
+                "ขอลาเต้แก้วหนึ่งครับ เวลาส่งงานเปลี่ยนเป็นวันศุกร์นะครับ",
+            ),
+            (
+                "ขอลาเต้แก้วหนึ่งครับ เปลี่ยนเป็นนมโอ๊ต ขอโทษทีครับ เราเปลี่ยนเป็นวัน เออ วันเสาร์ได้ไหม",
+                "ขอลาเต้แก้วหนึ่งครับ เปลี่ยนเป็นวันเสาร์ได้ไหม",
+            ),
+            (
+                "ขอลาเต้ เปลี่ยนเป็นนมโอ๊ต ขอข้าวกะเพรา เปลี่ยนเป็นไข่เจียว",
+                "ขอลาเต้ ขอข้าวกะเพรา เปลี่ยนเป็นไข่เจียว",
+            ),
             (
                 "สั่งกาแฟ เปลี่ยนเป็นแก้วใหญ่ แล้วก็เปลี่ยนเป็นหวานน้อย",
                 "สั่งกาแฟ เปลี่ยนเป็นหวานน้อย",
@@ -705,6 +740,10 @@ mod tests {
             ("ขอลาเต้เย็นหนึ่งแก้ว เปลี่ยนเป็นนมโอ๊ต", "ขอลาเต้เย็นนมโอ๊ตหนึ่งแก้ว"),
             ("นัดหมอสองทุ่มที่ศิริราช เปลี่ยนเป็นสามทุ่ม", "นัดหมอ 21:00 น. ที่ศิริราช"),
             ("ไฟล์นี้เอาเป็นเจเพ็กก่อน เปลี่ยนเป็นพีเอ็นจี", "ไฟล์นี้เอาเป็น PNG ก่อน"),
+            (
+                "ขอกาแฟสามแก้ว เปลี่ยนเป็นห้าแก้ว เดี๋ยวเอารถไปรับ",
+                "ขอกาแฟห้าแก้ว เดี๋ยวเอารถไปรับ",
+            ),
             // It begins like that.
             ("นัดวันจันทร์ เปลี่ยนเป็นวันจันทร์หน้า", "นัดวันจันทร์หน้า"),
             ("พิมพ์สิบหน้า เปลี่ยนเป็นพิมพ์สองหน้า", "พิมพ์สองหน้า"),

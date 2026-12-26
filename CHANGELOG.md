@@ -6,7 +6,7 @@ section of the version it builds into the update window and on the release page,
 so keep entries short and free of jargon. Headings, bullets, **bold**, links and
 `code` work there. New entries go under `## [Unreleased]`.
 
-## [0.3.3] — 2026-12-26
+## [0.3.3] — 2026-12-27
 
 **สวัสดี!** พูดยาวเป็นนาที ๆ ก็ได้แล้ว OLIV เขียนไปพร้อมกับที่คุณพูด ปล่อยปุ่มแล้วรอแป๊บเดียว
 ถ้ามาจาก 0.2.2 หลังอัปเดตต้องโหลดเพิ่ม 4.0 GB ครั้งเดียวก่อนถึงจะพิมพ์ได้ เลือกตอนเน็ตดี ๆ นะ
