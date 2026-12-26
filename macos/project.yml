@@ -145,8 +145,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.oliv.app
-        MARKETING_VERSION: 0.3.2
-        CURRENT_PROJECT_VERSION: 25
+        MARKETING_VERSION: 0.3.3
+        CURRENT_PROJECT_VERSION: 27
         OLIV_DEFAULT_API_URL: ""
         # App icon from OLIV/Assets.xcassets (the "light" export set from
         # oliv_logo_assets/ — cream rounded square, transparent corners).

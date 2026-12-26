@@ -3,23 +3,39 @@
 //! Everything here compares the two texts, so a refused answer costs nothing
 //! but the polish: the draft is typed.
 use super::x1_cleanup::{letters, needs_tidying};
-use oliv_pipeline::{pyu::is_thai, script, sound, thai_format};
+use oliv_pipeline::{pyu::is_thai, script, sound, thai_format, tokenize::word_tokenize};
 use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
 
+const TAKES_BACK: &str = concat!(
+    "เอ้ย|เอ๊ย|เฮ้ย|ไม่สิ|ไม่ใช่|ไม่เอา|ขอโทษ|พูดผิด|เปลี่ยนเป็น|หมายถึง|เอาใหม่|ขอแก้|เดี๋ยวนะ",
+    r"|(?i:\b(?:sorry|i mean|no,? wait|scratch that|actually)\b)",
+);
+/// The one of them whose wish polishing tends to drop.
+const CHANGE: &str = "เปลี่ยนเป็น";
+const HESITATES: &str = r"เอ่อ|เอ้อ|เออ|เอิ่ม|อืม|อ๋อ|(?i:\b(?:um|uh|er)\b)";
+
 /// What takes back the words before it.
-static TAKEN_BACK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        "เอ้ย|เอ๊ย|เฮ้ย|ไม่สิ|ไม่ใช่|ไม่เอา|ขอโทษ|พูดผิด|เปลี่ยนเป็น|หมายถึง|เอาใหม่|ขอแก้|เดี๋ยวนะ",
-        r"|(?i:\b(?:sorry|i mean|no,? wait|scratch that|actually)\b)",
-    ))
-    .unwrap()
-});
+static TAKEN_BACK: LazyLock<Regex> = LazyLock::new(|| Regex::new(TAKES_BACK).unwrap());
 
 /// The sounds a sentence is started over with.
-static HESITATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"เอ่อ|เอ้อ|เออ|เอิ่ม|อืม|อ๋อ|(?i:\b(?:um|uh|er)\b)").unwrap());
+static HESITATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(HESITATES).unwrap());
+
+/// What is said last in `before`, or first in `after`, if it takes back words
+/// from the end of `before`.
+pub(super) fn taken_back_between<'a>(before: &'a str, after: &'a str) -> Option<&'a str> {
+    static LAST: LazyLock<Regex> = LazyLock::new(|| {
+        let around = format!(r"({TAKES_BACK})(?:[\s,.]|{HESITATES})*$");
+        Regex::new(&around).unwrap()
+    });
+    static FIRST: LazyLock<Regex> = LazyLock::new(|| {
+        let around = format!(r"^(?:[\s,.]|{HESITATES})*({TAKES_BACK})");
+        Regex::new(&around).unwrap()
+    });
+    let found = LAST.captures(before).or_else(|| FIRST.captures(after))?;
+    Some(found.get(1)?.as_str())
+}
 
 /// Numbers in words, each at the place of its value.
 const THAI: [&str; 11] = [
@@ -66,6 +82,7 @@ const TENS: [&str; 11] = [
 pub(super) fn other_words(before: &str, after: &str) -> bool {
     let edits = edits(before, after);
     script::adds_foreign(before, after)
+        || lost_the_change(before, after)
         || lost_a_no(before, after, &edits)
         || lost_the_question(before, after)
         || other_numbers(before, after)
@@ -84,13 +101,24 @@ struct Edit {
 /// Differences with one or two equal letters between them are one. Of words
 /// said twice, the first are the ones that went.
 fn edits(before: &str, after: &str) -> Vec<Edit> {
+    edits_from(before, after, false)
+}
+
+/// The same, and with `last_went` the last of words said twice are the ones
+/// that went.
+fn edits_from(before: &str, after: &str, last_went: bool) -> Vec<Edit> {
     let read = |s: &str| -> Vec<(usize, char)> {
-        s.char_indices()
+        let mut letters: Vec<_> = s
+            .char_indices()
             .filter(|(_, c)| c.is_alphanumeric() || is_thai(*c))
             .map(|(at, c)| (at, c.to_ascii_lowercase()))
-            .collect()
+            .collect();
+        if last_went {
+            letters.reverse();
+        }
+        letters
     };
-    let (a, b) = (read(before), read(after));
+    let (mut a, mut b) = (read(before), read(after));
     // changes[i][j]: what it takes to make the first i letters the first j. A
     // few megabytes: an answer has a limit, and one much shorter than the draft
     // was refused before this (`left_out`).
@@ -140,14 +168,227 @@ fn edits(before: &str, after: &str) -> Vec<Edit> {
         }
         (i, j, equal) = (from_i, from_j, 0);
     }
+    if last_went {
+        for (gone, new) in &mut found {
+            while gone.start < gone.end && new.start < new.end && a[gone.start].1 == b[new.start].1
+            {
+                (gone.start, new.start) = (gone.start + 1, new.start + 1);
+            }
+            *gone = a.len() - gone.end..a.len() - gone.start;
+            *new = b.len() - new.end..b.len() - new.start;
+        }
+        a.reverse();
+        b.reverse();
+    } else {
+        found.reverse();
+    }
     found
         .into_iter()
-        .rev()
         .map(|(gone, new)| Edit {
             gone: bytes(before, &a, gone),
             new: bytes(after, &b, new),
         })
         .collect()
+}
+
+/// `ขอลาเต้ เปลี่ยนเป็นนมโอ๊ต` came back as `ขอลาเต้`: what the speaker wants instead is
+/// gone. The answer may write it where it belongs (`นัดพุธตอนเช้า เปลี่ยนเป็นศุกร์` is
+/// `นัดศุกร์ตอนเช้า`), and may leave it out where it was taken back in its turn.
+fn lost_the_change(before: &str, after: &str) -> bool {
+    let mut changes = before.match_indices(CHANGE).peekable();
+    if changes.peek().is_none() {
+        return false;
+    }
+    // What `วันจันทร์ เปลี่ยนเป็นวันจันทร์หน้า` leaves of `วันจันทร์` is the first of them.
+    let edits = edits_from(before, after, true);
+    changes.any(|(at, _)| {
+        let first = &before[..at];
+        let Some((wanted, kept, edit)) = wish(before, at + CHANGE.len(), first, &edits) else {
+            return false;
+        };
+        let new = without_ending(whole_words(&after[edit.new.start..], edit.new.len()));
+        let old = &before[edit.gone.start.min(at)..at];
+        // The answer has it elsewhere, or as much of it as was not said before.
+        let more = |words: &str| times(after, words) > times(first, words) + times(kept, words);
+        let mut known = 0;
+        for end in word_ends(wanted) {
+            if !first.contains(&wanted[known..end]) {
+                break;
+            }
+            known = end;
+        }
+        let fresh = &wanted[known..];
+        let written = more(wanted)
+            || if letters(fresh).is_empty() {
+                // `วันอังคารเช้า เปลี่ยนเป็นวันอังคาร`: only the end of `first` had to go.
+                without_ending(first).ends_with(wanted)
+                    || new.is_empty() && !without_ending(old).is_empty()
+            } else {
+                more(fresh)
+            };
+        // Or something that is like it: `เจเพ็กก่อน เปลี่ยนเป็นพีเอ็นจี` is `PNG ก่อน`.
+        let [new, old, wish] = [new, old, wanted].map(amounts);
+        let in_its_place = || {
+            edits.iter().filter(|e| e.gone.end <= at).any(|e| {
+                let (new, old) = (
+                    amounts(&after[e.new.clone()]),
+                    amounts(&before[e.gone.clone()]),
+                );
+                if letters(&new.1).is_empty() {
+                    return new.0 == wish.0 && new.0 != old.0 && first.contains(&wish.1);
+                }
+                unlike(&new.1, &wish.1) < unlike(&new.1, &old.1).min(0.5)
+            })
+        };
+        // It has nothing here, or what was to be changed.
+        let unchanged = match (letters(&new.1).is_empty(), new.0.is_empty()) {
+            (true, true) => true,
+            (true, false) => new.0.concat() == old.0.concat(),
+            _ => unlike(&new.1, &old.1) < unlike(&new.1, &wish.1).min(0.35),
+        };
+        unchanged && !written && !in_its_place()
+    })
+}
+
+/// What the speaker wants from `from` on, what follows it, and the edit that
+/// took it out. `first` is what it was to change.
+fn wish<'a>(
+    before: &'a str,
+    from: usize,
+    first: &str,
+    edits: &'a [Edit],
+) -> Option<(&'a str, &'a str, &'a Edit)> {
+    static OPENING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"^(?:[\s,.]|{HESITATES}|อ่า\s|แบบว่า|แบบ|อะไรนะ)+")).unwrap()
+    });
+    static CUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!("{TAKES_BACK}|{HESITATES}")).unwrap());
+    // A second change beside the first, not instead of it.
+    static BESIDE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"ส่วน|แล้ว(?:ก็|$|\s)|และ|กับ").unwrap());
+
+    let from = from + OPENING.find(&before[from..]).map_or(0, |m| m.end());
+    let edit = (edits.iter()).find(|e| e.gone.start <= from && from < e.gone.end)?;
+    let rest = &before[from..];
+    let gone = whole_words(rest, edit.gone.end - from);
+    let mut wanted = gone;
+    for cue in CUE.find_iter(gone) {
+        let (said, later) = (&rest[..cue.start()], &rest[cue.end()..]);
+        if said.len() < wanted.len() {
+            wanted = said;
+        }
+        let start = |s: &str| letters(s).into_iter().take(2).collect::<Vec<_>>();
+        let instead = match cue.as_str() {
+            CHANGE => !BESIDE.is_match(said),
+            // `เปลี่ยนเป็นสีเทา ไม่ใช่สีขาว` may name what was to be changed once more.
+            "ไม่ใช่" | "ไม่เอา" => {
+                let not = without_ending(later.split_whitespace().next().unwrap_or(""));
+                !not.is_empty() && times(first, not) == 0
+            }
+            pause if HESITATION.is_match(pause) => start(said) == start(later),
+            _ => !without_ending(later).is_empty(),
+        };
+        if instead {
+            return wish(before, from + cue.end(), first, edits);
+        }
+    }
+    let (wanted, kept) = (without_ending(wanted), rest[gone.len()..].trim_start());
+    let again = kept.starts_with(wanted) || kept.starts_with(CHANGE) && !BESIDE.is_match(gone);
+    (!letters(wanted).is_empty() && !again).then_some((wanted, kept, edit))
+}
+
+/// Where each word of `text` ends.
+fn word_ends(text: &str) -> impl Iterator<Item = usize> {
+    word_tokenize(text, true).into_iter().scan(0, |end, word| {
+        *end += word.len();
+        Some(*end)
+    })
+}
+
+/// The words `text` begins with, as many as have a letter in its first `len` bytes.
+fn whole_words(text: &str, len: usize) -> &str {
+    let mut ends = std::iter::once(0).chain(word_ends(text));
+    &text[..ends.find(|end| *end >= len).unwrap_or(text.len())]
+}
+
+/// `text` without the words that only round it off: `วันศุกร์แทนนะคะ` is `วันศุกร์`.
+fn without_ending(text: &str) -> &str {
+    static ENDING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            concat!(
+                r"^(?:\W|{}|นะ|น่ะ|เนอะ|ครับ|คับ|ค้าบ|ฮะ|ค่ะ|คะ|ค่า|จ้ะ|จ้า|ที|ด้วย|หน่อย|แทน|ดีกว่า|แล้ว|ละ|กัน|ก็|ได้|และ|กับ",
+                r"|ไป|เลย|ไหม|มั้ย|ตามนี้|ขอบคุณ|ขอโทษ|ว่า|คือ|แบบ)+$",
+            ),
+            HESITATES,
+        ))
+        .unwrap()
+    });
+    // Whole words, or `นาที` loses its end.
+    let (mut from, mut end) = (0, 0);
+    for to in word_ends(text) {
+        if !ENDING.is_match(&text[from..to]) {
+            end = to;
+        }
+        from = to;
+    }
+    &text[..end]
+}
+
+/// How many times words of `text` are `wanted`, in other letters or digits too.
+fn times(text: &str, wanted: &str) -> usize {
+    let (counted, meant) = amounts(wanted);
+    let ends: Vec<usize> = std::iter::once(0).chain(word_ends(text)).collect();
+    let most = word_ends(wanted).count() + 3;
+    let (mut i, mut found) = (0, 0);
+    while i < ends.len() {
+        let here = ends[i + 1..].iter().take(most).position(|end| {
+            let words = &text[ends[i]..*end];
+            let (count, said) = amounts(words);
+            // `ชาเย็น` is no hour where nothing is counted.
+            count == counted
+                && match counted.is_empty() {
+                    true => unlike(words, wanted) < 0.35,
+                    false => unlike(&said, &meant) < 0.35,
+                }
+        });
+        found += usize::from(here.is_some());
+        i += here.map_or(1, |more| more + 1);
+    }
+    found
+}
+
+/// How far apart two stretches sound, by consonants or with the vowels,
+/// whichever is more: `วันเสาร์` and `วันอาทิตย์` differ by the vowels alone.
+fn unlike(one: &str, other: &str) -> f64 {
+    sound::sound_apart(one, other).max(sound::vowel_apart(one, other))
+}
+
+/// The amounts in `text`, however they are written, and the rest of it. Hours
+/// count to twelve: `สองทุ่ม` is `20:00 น.`
+fn amounts(text: &str) -> (Vec<String>, String) {
+    static CLOCK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d{1,2})(?:[:.](\d\d))? ?น\b\.?|(\d{1,2}):(\d\d)").unwrap());
+    static EVENING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"(\d+|{})? ?ทุ่ม", THAI.join("|"))).unwrap());
+    let text = CLOCK.replace_all(text, |c: &regex::Captures| {
+        let part = |a, b| c.get(a).or_else(|| c.get(b)).map_or("0", |m| m.as_str());
+        let hour = part(1, 3).parse().unwrap_or(0) % 12;
+        match part(2, 4) {
+            "30" => format!("{hour} โมงครึ่ง"),
+            minutes => format!("{hour} โมง {}", minutes.trim_start_matches('0')),
+        }
+    });
+    let text = EVENING.replace_all(&text, |c: &regex::Captures| {
+        let hour = numbers(&c[0]).concat().parse().unwrap_or(1);
+        format!("{} โมง", (hour % 12 + 6) % 12)
+    });
+    let text = text
+        .replace("เที่ยง", "0 โมง")
+        .replace("บ่ายโมง", "1 โมง")
+        .replace("ครึ่ง", ".5")
+        .replace("นึง", "1")
+        .replace("เดียว", "1");
+    (numbers(&text), without_amounts(&text))
 }
 
 /// `อย่าลบไฟล์นี้` came back as `ลบไฟล์นี้`: a word that says no is gone, and the
@@ -333,6 +574,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_word_that_takes_back_is_found_where_two_parts_meet() {
+        for (before, after, mark) in [
+            ("นัดวันพุธ", "เอ้ย วันพฤหัส", Some("เอ้ย")),
+            ("นัดวันพุธ ไม่ใช่", "วันพฤหัส", Some("ไม่ใช่")),
+            ("ส่งให้สมชาย", "เอ่อ ไม่สิ สมหญิง", Some("ไม่สิ")),
+            ("Meet me at six", "Sorry, at seven", Some("Sorry")),
+            ("นัดวันพุธ", "ตกลงไหม ไม่ใช่วันพฤหัสนะ", None),
+            ("เอ้ย วันพฤหัส", "ตอนบ่าย", None),
+        ] {
+            assert_eq!(
+                taken_back_between(before, after),
+                mark,
+                "{before} | {after}"
+            );
+        }
+    }
+
+    #[test]
     fn an_answer_is_not_typed_for_what_was_said() {
         for (said, answer) in [
             // Answered, obeyed, or written in another language.
@@ -382,6 +641,102 @@ mod tests {
             ),
         ] {
             assert!(other_words(said, answer), "{said} -> {answer}");
+        }
+    }
+
+    #[test]
+    fn what_to_change_to_is_not_left_out() {
+        for (said, answer) in [
+            ("ขอลาเต้เย็นหนึ่งแก้ว เปลี่ยนเป็นนมโอ๊ต", "ขอลาเต้เย็นหนึ่งแก้ว"),
+            // The rest is written another way, too.
+            ("ขอลาเต้เย็นหนึ่งแก้ว เปลี่ยนเป็นนมโอ๊ต", "ขอ latte เย็น 1 แก้วครับ"),
+            ("ส่งไฟล์เวิร์ด เปลี่ยนเป็นพีดีเอฟ", "ส่งไฟล์ Word"),
+            ("สั่งสามแก้ว เปลี่ยนเป็นห้าแก้ว", "สั่ง 3 แก้ว"),
+            ("ถึงบ้านสองทุ่ม เปลี่ยนเป็นสามทุ่ม", "ถึงบ้าน 20:00 น."),
+            // It begins or ends like what it changes.
+            ("นัดประชุมวันจันทร์ตอนเช้า เปลี่ยนเป็นวันอังคาร", "นัดประชุมวันจันทร์ตอนเช้า"),
+            ("ขอลาเต้เย็น เปลี่ยนเป็นลาเต้ร้อน", "ขอลาเต้เย็น"),
+            ("ราคาสองร้อย เปลี่ยนเป็นสองร้อยห้าสิบ", "ราคา 200"),
+            ("เจอกันสิบโมง เปลี่ยนเป็นสิบโมงครึ่ง", "เจอกันสิบโมง"),
+            ("ซื้อ iPhone 17 เปลี่ยนเป็น iPhone 17 Pro", "ซื้อ iPhone 17"),
+            ("สั่งกาแฟร้อนสองแก้ว เปลี่ยนเป็นกาแฟเย็นสองแก้ว", "สั่งกาแฟร้อน 2 แก้ว"),
+            // In the middle, and with a word of it left.
+            (
+                "ส่งใบเสนอราคา เปลี่ยนเป็นไฟล์ PDF แล้วส่งมาวันนี้",
+                "ส่งใบเสนอราคาแล้วส่งมาวันนี้",
+            ),
+            ("สั่งกาแฟ เปลี่ยนเป็น เอ่อ นมโอ๊ตครับ", "สั่งกาแฟ เปลี่ยนเป็นครับ"),
+            ("ช่วยเปลี่ยนเป็นภาษาอังกฤษให้หน่อย", "ช่วยเปลี่ยนให้หน่อย"),
+            // The same words belong to something else.
+            (
+                "ทาประตูสีแดง หน้าต่างสีขาว เปลี่ยนเป็นสีแดง แล้วก็ทาวันนี้เลย",
+                "ทาประตูสีแดง หน้าต่างสีขาว แล้วก็ทาวันนี้เลย",
+            ),
+            (
+                "สีปุ่มตรงนี้เปลี่ยนเป็นสีเขียว ส่วนสีตัวหนังสือเปลี่ยนเป็นสีขาว",
+                "สีปุ่มตรงนี้ ส่วนสีตัวหนังสือเปลี่ยนเป็นสีขาว",
+            ),
+            // Nothing takes it back here.
+            ("ขอลาเต้แก้วนึงครับ เปลี่ยนเป็นนมโอ๊ต ขอโทษทีครับ", "ขอลาเต้แก้วนึงครับ"),
+            ("ขอลาเต้ เปลี่ยนเป็นนมโอ๊ต ไม่เอาหวาน", "ขอลาเต้ ไม่เอาหวาน"),
+            ("ส่งทางไลน์ เปลี่ยนเป็นอีเมล ไม่เอาไลน์แล้ว", "ส่งทางไลน์"),
+            (
+                "สั่งกาแฟ เปลี่ยนเป็นแก้วใหญ่ แล้วก็เปลี่ยนเป็นหวานน้อย",
+                "สั่งกาแฟ เปลี่ยนเป็นหวานน้อย",
+            ),
+            ("ขอลาเต้ เปลี่ยนเป็นนมโอ๊ต เอ้ย นมถั่วเหลือง", "ขอลาเต้"),
+        ] {
+            assert!(lost_the_change(said, answer), "{said} -> {answer}");
+            assert!(other_words(said, answer), "{said} -> {answer}");
+        }
+    }
+
+    #[test]
+    fn a_change_is_written_as_it_was_meant() {
+        for (said, answer) in [
+            // In the place of what it changes, which may be further on.
+            ("นัดวันจันทร์ เปลี่ยนเป็นวันอังคารตอนเช้า", "นัดวันอังคารตอนเช้า"),
+            (
+                "นัดหมอฟันวันพุธบ่ายสองโมง เปลี่ยนเป็นวันศุกร์แทนนะคะ",
+                "นัดหมอฟันวันศุกร์บ่ายสองโมง",
+            ),
+            ("ขอกาแฟสามแก้วครับ เปลี่ยนเป็นห้าแก้ว", "ขอกาแฟ 5 แก้วครับ"),
+            ("ส่งไฟล์เวิร์ดให้พี่นกด้วย เปลี่ยนเป็นไฟล์พีดีเอฟ", "ส่งไฟล์ PDF ให้พี่นกด้วย"),
+            ("ขอลาเต้เย็นหนึ่งแก้ว เปลี่ยนเป็นนมโอ๊ต", "ขอลาเต้เย็นนมโอ๊ตหนึ่งแก้ว"),
+            ("นัดหมอสองทุ่มที่ศิริราช เปลี่ยนเป็นสามทุ่ม", "นัดหมอ 21:00 น. ที่ศิริราช"),
+            ("ไฟล์นี้เอาเป็นเจเพ็กก่อน เปลี่ยนเป็นพีเอ็นจี", "ไฟล์นี้เอาเป็น PNG ก่อน"),
+            // It begins like that.
+            ("นัดวันจันทร์ เปลี่ยนเป็นวันจันทร์หน้า", "นัดวันจันทร์หน้า"),
+            ("พิมพ์สิบหน้า เปลี่ยนเป็นพิมพ์สองหน้า", "พิมพ์สองหน้า"),
+            ("ส่งของวันศุกร์ เปลี่ยนเป็นส่งวันพฤหัสนะ", "ส่งของวันพฤหัสนะ"),
+            // Beside it, in other letters.
+            (
+                "ราคาสามร้อย เปลี่ยนเป็นสามร้อยห้าสิบเดือนหน้า",
+                "ราคา 300 เปลี่ยนเป็น 350 เดือนหน้า",
+            ),
+            // Taken back in its turn, or said twice.
+            (
+                "ทาสีห้องเป็นสีขาว เปลี่ยนเป็นสีเทา เอ้ย สีครีมดีกว่า",
+                "ทาสีห้องเป็นสีครีมดีกว่า",
+            ),
+            (
+                "ขอกาแฟ เปลี่ยนเป็นชาเย็น เปลี่ยนเป็นโกโก้ดีกว่า",
+                "ขอกาแฟ เปลี่ยนเป็นโกโก้ดีกว่า",
+            ),
+            ("เปลี่ยนเป็นไฟล์ ไฟล์ PDF ให้หน่อย", "เปลี่ยนเป็นไฟล์ PDF ให้หน่อย"),
+            ("ขอกาแฟ 5 แก้วครับ เปลี่ยนเป็น 5 แก้ว", "ขอกาแฟ 5 แก้วครับ"),
+            // Only a pause is gone.
+            (
+                "ช่วยเปลี่ยนเป็น เอ่อ ภาษาอังกฤษให้หน่อย",
+                "ช่วยเปลี่ยนเป็นภาษาอังกฤษให้หน่อย",
+            ),
+            ("เราเปลี่ยนเป็นวัน เอ่อ วันเสาร์ได้ไหม", "เราเปลี่ยนเป็นวันเสาร์ได้ไหม"),
+            (
+                "หัวข้อเปลี่ยนเป็น อะไรนะ รายงานประจำเดือน",
+                "หัวข้อเปลี่ยนเป็น รายงานประจำเดือน",
+            ),
+        ] {
+            assert!(!other_words(said, answer), "{said} -> {answer}");
         }
     }
 

@@ -8,8 +8,8 @@ authors:
 repository-code: https://github.com/chayapats/oliv
 url: https://chayapats.github.io/oliv/
 license: MIT
-version: 0.3.2
-date-released: "2026-12-25"
+version: 0.3.3
+date-released: "2026-12-26"
 abstract: >-
   Voice typing for macOS, for people who mix Thai and English.
   Hold a key, speak, and the text appears in the app in use.

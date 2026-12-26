@@ -242,6 +242,15 @@ final class WhisperRepetitionTests: XCTestCase {
         XCTAssertGreaterThan(try WhisperRepetition.compressionRatio(sentence), WhisperRepetition.threshold)
     }
 
+    /// Somebody who says one sentence again and again is heard once: the first
+    /// answer leaves no loop by itself.
+    func testARepeatedSentenceThatEndsIsNoLoop() {
+        XCTAssertFalse(WhisperRepetition.isLoop(ratio: 2.54, temperature: 0, reachedLimit: false))
+        XCTAssertTrue(WhisperRepetition.isLoop(ratio: 3.35, temperature: 0, reachedLimit: true))
+        XCTAssertTrue(WhisperRepetition.isLoop(ratio: 3.17, temperature: 0.2, reachedLimit: false))
+        XCTAssertFalse(WhisperRepetition.isLoop(ratio: 1.5, temperature: 0.2, reachedLimit: true))
+    }
+
     func testEnglishKeepsTheReferenceNumber() throws {
         let english = "Please restart the staging server after lunch and watch the error rate for an hour, "
             + "then write down what you saw and tell the team whether we can ship on Thursday."

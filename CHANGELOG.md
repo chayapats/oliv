@@ -6,6 +6,37 @@ section of the version it builds into the update window and on the release page,
 so keep entries short and free of jargon. Headings, bullets, **bold**, links and
 `code` work there. New entries go under `## [Unreleased]`.
 
+## [0.3.3] — 2026-12-26
+
+**สวัสดี!** พูดยาวเป็นนาที ๆ ก็ได้แล้ว OLIV เขียนไปพร้อมกับที่คุณพูด ปล่อยปุ่มแล้วรอแป๊บเดียว
+ถ้ามาจาก 0.2.2 หลังอัปเดตต้องโหลดเพิ่ม 4.0 GB ครั้งเดียวก่อนถึงจะพิมพ์ได้ เลือกตอนเน็ตดี ๆ นะ
+
+**Hello!** Talk for minutes if you like. OLIV now writes while you speak, so there
+is little left to wait for when you let go.
+
+- **Long dictations, short waits.** After two minutes or more of talking, OLIV
+  needed about 14 seconds for the text on an M4 Pro. Now it needs 2. On a MacBook
+  Air with M1, a minute of talking took 11 seconds. Now it takes 5.
+- **Long dictations, better text.** Past 28 seconds, OLIV tidied your words without
+  listening to you a second time, and past a minute and a half it often gave up.
+  Now a long dictation gets the same care as a short one, and more of your English
+  stays in English.
+- **Say it again, it's fine.** One sentence said two or three times in a row could
+  take five times as long as any other. And a word that got stuck and repeated
+  itself could cost you the whole text.
+- **Change your mind, keep the change.** After "ขอลาเต้เย็นหนึ่งแก้ว เปลี่ยนเป็นนมโอ๊ต"
+  the oat milk could be missing from the text. Now OLIV checks that what you change
+  to is there, and if it isn't, types what you said.
+- **A busy Mac holds you up once.** When your Mac was too busy to finish a text,
+  the next one had to wait for it too.
+
+### Coming from 0.2.2?
+
+- **One download of 4.0 GB, one time only.** OLIV can't type on your Mac until
+  it's there, so pick a moment with good internet and about 5 GB of free space.
+- **Your words, keys and settings stay.** Everything that's new is in the
+  [notes of 0.3.0](https://github.com/chayapats/oliv/releases/tag/v0.3.0).
+
 ## [0.3.2] — 2026-12-25
 
 **สวัสดี!** พูดเบา ๆ OLIV ก็ได้ยินแล้ว และเสียงพัดลมหรือเสียงหมาเห่าจะไม่ค่อยกลายเป็นคำแปลก ๆ อีก

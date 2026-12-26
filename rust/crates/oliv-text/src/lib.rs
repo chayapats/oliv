@@ -19,6 +19,7 @@ pub mod guardrail;
 pub mod hallucination;
 pub mod llm;
 pub mod local;
+pub mod parts;
 pub mod pipeline;
 mod prompts_text;
 mod prompts_transform;

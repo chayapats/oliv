@@ -157,14 +157,17 @@ actor ModelRuntime {
     /// The answer and why generation stopped: "stop" when the model ended
     /// it, "length" when it was still writing at `maxTokens` (the text is cut
     /// off).
-    private func generate(_ content: String, draft: (text: String, margin: Float?)? = nil, maxTokens: Int = 200) async throws -> (text: String, stopReason: String) {
+    private func generate(_ content: String, draft: (text: String, margin: Float?)? = nil, maxTokens: Int = 200, until: ContinuousClock.Instant? = nil) async throws -> (text: String, stopReason: String) {
         beginCleanupUse()
         defer { endCleanupUse() }
-        return try await answer(content, draft: draft, maxTokens: maxTokens, from: cleanupModel())
+        return try await answer(content, draft: draft, maxTokens: maxTokens, until: until, from: cleanupModel())
     }
 
     /// Greedy. `samples`: a recording to hear too, at the end of the user's turn.
-    private func answer(_ content: String, samples: [Float]? = nil, draft: (text: String, margin: Float?)? = nil, maxTokens: Int, from container: ModelContainer) async throws -> (text: String, stopReason: String) {
+    /// `until`: how long somebody waits for the answer. Writing it any longer
+    /// would only hold up the next dictation.
+    private func answer(_ content: String, samples: [Float]? = nil, draft: (text: String, margin: Float?)? = nil, maxTokens: Int, until: ContinuousClock.Instant?, from container: ModelContainer) async throws -> (text: String, stopReason: String) {
+        let late = { until.map { ContinuousClock.now >= $0 } ?? false }
         func tokens(_ content: String) async throws -> [Int] {
             try await container.prepare(input: UserInput(prompt: content, additionalContext: ["enable_thinking": false])).text.tokens.asArray(Int.self)
         }
@@ -199,7 +202,7 @@ actor ModelRuntime {
             cache.forEach { $0.floor = start }
             // Without a draft nothing is guessed, and it writes a word at a time.
             let drafted = draft.map { context.tokenizer.encode(text: $0.text, addSpecialTokens: false) } ?? []
-            let answer = GuessedWriting.write(after: prompt[start], draft: drafted, maxTokens: maxTokens, scored: draft?.margin != nil, cache: cache, model: model)
+            let answer = GuessedWriting.write(after: prompt[start], draft: drafted, maxTokens: maxTokens, scored: draft?.margin != nil, cache: cache, model: model, late: late)
             var written = answer.tokens
             if let margin = draft?.margin, answer.stopReason == "stop", !written.isEmpty {
                 written = SecondThoughts.settle(answer, draft: drafted, margin: margin, after: prompt[start], from: start, cache: cache,
@@ -211,13 +214,13 @@ actor ModelRuntime {
     }
 
     /// Answers `content` after hearing `samples` too.
-    private func hear(_ content: String, samples: [Float], draft: (text: String, margin: Float?)?, maxTokens: Int) async throws -> (text: String, stopReason: String) {
+    private func hear(_ content: String, samples: [Float], draft: (text: String, margin: Float?)?, maxTokens: Int, until: ContinuousClock.Instant?) async throws -> (text: String, stopReason: String) {
         guard let file = Self.hearingFile, samples.count <= Self.longestHearing else { throw RuntimeError.invalidRequest }
         beginCleanupUse()
         defer { endCleanupUse() }
         let model = try await cleanupModel()
         if hearing == nil { hearing = try GemmaAudio(file: file); limitWork() }
-        return try await answer(content, samples: samples, draft: draft, maxTokens: maxTokens, from: model)
+        return try await answer(content, samples: samples, draft: draft, maxTokens: maxTokens, until: until, from: model)
     }
 
     /// How the final transcription went, for measurements: windows decoded,
@@ -267,10 +270,11 @@ actor ModelRuntime {
             guard let content = request["content"] as? String else { throw RuntimeError.invalidRequest }
             let maxTokens = min(max((request["max_tokens"] as? Int) ?? 200, 1), Self.maxGenerationTokens)
             // Both cleanup (`cleanup_generation`) and voice editing (`transform_generation`)
-            // refuse an answer that hit `max_tokens` before finishing.
+            // refuse an answer that hit `max_tokens` before finishing, or came late.
+            let until = (request["within"] as? Double).map { ContinuousClock.now + Duration.seconds($0) }
             let generation = request["pcm_b64"] == nil
-                ? try await generate(content, draft: Self.draft(request), maxTokens: maxTokens)
-                : try await hear(content, samples: Self.audio(request), draft: Self.draft(request), maxTokens: maxTokens)
+                ? try await generate(content, draft: Self.draft(request), maxTokens: maxTokens, until: until)
+                : try await hear(content, samples: Self.audio(request), draft: Self.draft(request), maxTokens: maxTokens, until: until)
             return ["ok": true, "generation": generation.text, "stop_reason": generation.stopReason]
         case "llm_warm":
             if let raw = request["recording_token"] as? String {

@@ -206,6 +206,12 @@ final class ScreenContextCapture: @unchecked Sendable {
         return value
     }
 
+    /// The snippets when the walk has finished, for work ahead of the release.
+    var soFar: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return snippets ?? []
+    }
+
     /// Stop and discard (a cancelled press).
     func cancel() {
         lock.lock(); defer { lock.unlock() }

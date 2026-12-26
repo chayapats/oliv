@@ -1,3 +1,4 @@
+mod dictation;
 mod inference;
 #[cfg(test)]
 #[path = "../../oliv-text/tests/common/spoken.rs"]
@@ -59,12 +60,12 @@ fn pcm(request: &Value, limit: usize) -> Result<Option<Vec<f32>>, String> {
 /// What the models are given of a recording, `None` when nobody speaks in it:
 /// the recording itself, or a louder copy when the voice is quiet.
 /// With it whether somebody surely does.
-fn heard(request: &Value, mut samples: Vec<f32>) -> Option<(Value, bool)> {
-    let voice = audio::voice(&samples)?;
-    if voice.gain == 1.0 {
-        return Some((request["pcm_b64"].clone(), voice.sure));
+fn heard(samples: &[f32]) -> Option<(Value, bool)> {
+    let voice = audio::voice(samples)?;
+    let mut samples = samples.to_vec();
+    if voice.gain > 1.0 {
+        audio::raise(&mut samples, voice.gain);
     }
-    audio::raise(&mut samples, voice.gain);
     let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     Some((json!(B64.encode(bytes)), voice.sure))
 }
@@ -73,6 +74,19 @@ struct ModelLlm<'a> {
     inference: &'a Inference,
     id: &'a Value,
     seconds: Cell<f64>,
+    /// It took longer than somebody would wait: this dictation asks it nothing
+    /// more.
+    late: Cell<bool>,
+}
+impl<'a> ModelLlm<'a> {
+    fn new(request: &'a Value, inference: &'a Inference) -> Self {
+        Self {
+            inference,
+            id: &request["id"],
+            seconds: Cell::new(0.0),
+            late: Cell::new(false),
+        }
+    }
 }
 impl Llm for ModelLlm<'_> {
     fn generate(&self, req: &Request) -> Result<String, LlmError> {
@@ -261,7 +275,11 @@ fn local_options(request: &Value) -> Result<Options, String> {
         .unwrap_or(Prompt::V2);
     Options::from_json(&body, prompt)
 }
-fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
+fn handle(
+    request: &Value,
+    inference: &Inference,
+    ahead: &mut dictation::Ahead,
+) -> Result<Value, String> {
     let command = request["cmd"].as_str().ok_or("invalidCommand")?;
     let id = &request["id"];
     if let Some(seconds) = request.get("cleanup_idle_seconds") {
@@ -272,14 +290,10 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
         inference.set_cleanup_idle_seconds(seconds);
     }
     let engine = request["engine"].as_str().unwrap_or(ENGINE);
-    if matches!(command, "warm" | "dictate") && engine != ENGINE {
+    if matches!(command, "warm" | "dictate" | "ahead") && engine != ENGINE {
         return Err("unsupportedEngine".into());
     }
-    let llm = ModelLlm {
-        inference,
-        id,
-        seconds: Cell::new(0.0),
-    };
+    let llm = ModelLlm::new(request, inference);
     match command {
         "ping" => Ok(json!({"ok":true,"pid":std::process::id(),"runtime":"rust-core"})),
         "memory_policy" => {
@@ -369,7 +383,7 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             Ok(result)
         }
         "preview" => preview(request, engine, inference),
-        "dictate" => {
+        "ahead" | "dictate" => {
             let samples = pcm(request, audio::MAX_SAMPLES)?;
             if samples
                 .as_ref()
@@ -377,61 +391,13 @@ fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
             {
                 return Err("invalidAudio".into());
             }
-            let no_speech = |reason: &str, t_stt: f64| {
-                json!({"ok":true,"engine":engine,"raw":"","final":"",
-                "no_speech":true,"t_stt":t_stt,"t_cleanup":0,"gate_reason":reason})
-            };
-            let duration = samples.as_ref().map(|s| s.len() as f64 / 16000.0);
-            let (pcm, sure) = match samples.map(|samples| heard(request, samples)) {
-                Some(Some(heard)) => heard,
-                Some(None) => return Ok(no_speech("silent", 0.0)),
-                None => (Value::Null, true),
-            };
             let opts = local_options(request)?;
-            let start = Instant::now();
-            // Evaluation replay of an earlier decode of this same audio. The app
-            // never sends it; silence and duration gates still use the PCM.
-            let replay = request.get("stt_text").and_then(Value::as_str);
-            let raw = match replay {
-                Some(text) => text.to_owned(),
-                None => transcribe(request, &pcm, duration, inference)?,
-            };
-            let t_stt = start.elapsed().as_secs_f64();
-            if !sure && hallucination::only_sounds(&raw) {
-                return Ok(no_speech("noise", t_stt));
+            if command == "ahead" {
+                let samples = samples.ok_or("invalidAudio")?;
+                return dictation::ahead(request, &samples, &opts, inference, ahead);
             }
-            let start = Instant::now();
-            let cleanup_llm: &dyn Llm = if request["cleanup_llm"] == false {
-                &DisabledLlm
-            } else {
-                &llm
-            };
-            let format = request["format_commands"] == true;
-            let x1 = opts.cleanup && request["cleanup_llm"] != false;
-            let out = if x1 {
-                let heard = x1_cleanup::recording(&pcm, duration);
-                x1_cleanup::clean(&raw, duration, heard, &opts, format, &llm)
-            } else {
-                local::clean(&raw, duration, &opts, format, cleanup_llm)
-            };
-            if out.outcome.no_speech {
-                return Ok(no_speech(&out.outcome.gate_reason, t_stt));
-            }
-            let mut reply = serde_json::to_value(out).map_err(|_| "invalidReply")?;
-            reply["ok"] = json!(true);
-            reply["raw"] = json!(raw);
-            reply["engine"] = json!(engine);
-            // Result details must count Smart as well as Standard.
-            if x1 {
-                reply["standard_ran"] = reply["llm_ran"].clone();
-                reply["llm_ran"] = json!(llm.seconds.get() > 0.0);
-            }
-            reply["stt_redecoded"] = json!(false);
-            reply["stt_replayed"] = json!(replay.is_some());
-            reply["t_stt"] = json!(t_stt);
-            reply["t_cleanup"] = json!(start.elapsed().as_secs_f64());
-            reply["t_llm"] = json!(llm.seconds.get());
-            Ok(reply)
+            let ahead = std::mem::take(ahead);
+            dictation::finish(request, samples.as_deref(), &opts, inference, ahead)
         }
         _ => Err("invalidCommand".into()),
     }
@@ -486,7 +452,7 @@ fn preview(request: &Value, engine: &str, inference: &Inference) -> Result<Value
         return Ok(skipped("cancelled", 0.0));
     }
     let duration = Some(samples.len() as f64 / audio::RATE as f64);
-    let Some((pcm, sure)) = heard(request, samples) else {
+    let Some((pcm, sure)) = heard(&samples) else {
         return Ok(skipped("silent", 0.0));
     };
     let start = Instant::now();
@@ -583,6 +549,7 @@ fn main() {
             sender,
         );
     });
+    let mut ahead = dictation::Ahead::default();
     for incoming in requests {
         let request = match incoming {
             Incoming::TooLarge => {
@@ -601,7 +568,7 @@ fn main() {
             break;
         }
         let mut reply = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            handle(&request, &inference)
+            handle(&request, &inference, &mut ahead)
         })) {
             Ok(Ok(value)) => value,
             Ok(Err(code)) if code == inference::CANNOT_START => {
@@ -625,6 +592,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn handle(request: &Value, inference: &Inference) -> Result<Value, String> {
+        super::handle(request, inference, &mut Default::default())
+    }
 
     struct Answer(&'static str);
     impl transform::Generate for Answer {
