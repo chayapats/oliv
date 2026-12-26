@@ -61,6 +61,8 @@ pub(super) fn corrections(text: &str) -> Vec<Range<usize>> {
         // `ไม่ใช่สีขาว` says what is not wanted, `ไม่ใช่ สีขาว` what is. `ไปขอโทษลูกค้า` takes
         // nothing back.
         let all = TAKES_BACK
+            // `ไม่สิ` is one of `changes`, and `ไม่สิ้นสุด` is not.
+            .replace("ไม่สิ|", "")
             .replace("ไม่ใช่|ไม่เอา", r"(?:ไม่ใช่|ไม่เอา)\s")
             .replace("ขอโทษ|", &format!(r"ขอโทษ(?:{polite}|\s)|"));
         Regex::new(&format!(r"\sเอาเป็น|(?:{all})(?:{polite})?")).unwrap()
@@ -97,10 +99,13 @@ pub(super) fn without_the_request(before: &str, after: &str) -> Option<String> {
     (text.len() < after.len()).then_some(text)
 }
 
+fn latin(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
 /// `text` to its first space, and to the space after a number if that comes first. English
 /// words and numbers have spaces around them: `ส่ง invoice`, `ห้อง 305 นะครับ`.
 fn first_words(text: &str) -> [&str; 2] {
-    let latin = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
     [false, true].map(|number| {
         let mut spaces = text.match_indices(char::is_whitespace);
@@ -294,7 +299,7 @@ fn lost_the_change(before: &str, after: &str) -> bool {
         let gone = whole_words(asked, edit.gone.end.saturating_sub(end));
         let change = before[at..].starts_with(CHANGE);
         let rest = &asked[gone.len()..];
-        if !change && starts_over(first, gone, rest) {
+        if !change && starts_over(first, without_opening(gone), rest) {
             return false;
         }
         let new = without_ending(whole_words(&after[edit.new.start..], edit.new.len()));
@@ -310,12 +315,21 @@ fn lost_the_change(before: &str, after: &str) -> bool {
         }
         let fresh = without_opening(&wanted[known..]);
         // The wish as far as it went, or to the end of the word it stops in.
-        let next = rest.trim_start();
+        let next = match rest.strip_prefix(' ') {
+            // `send it to Mary`: a space between English words ends no wish.
+            Some(next) if latin(gone.chars().last()) && latin(next.chars().next()) => next,
+            _ => rest,
+        };
         let to = asked.len() - next.find(' ').map_or(0, |at| next.len() - at);
+        let whole = asked[..to].trim();
         let opening = asked.len() - without_opening(asked).len();
         let said = |to: usize| (asked.get(opening..to)).is_some_and(|w| says_it(first, w, after));
         let written = more(wanted)
             || !change && (said(gone.len()) || said(to))
+            // `พี่หน่อย` is a name, and `หน่อย` often rounds off a wish.
+            || letters(whole).len() > 2
+                && !kept.contains(whole)
+                && after.matches(whole).count() > first.matches(whole).count()
             || if letters(fresh).is_empty() {
                 // `วันอังคารเช้า เปลี่ยนเป็นวันอังคาร`: only the end of `first` had to go.
                 without_ending(first).ends_with(wanted)
@@ -371,7 +385,8 @@ fn starts_over(first: &str, gone: &str, kept: &str) -> bool {
         return false;
     };
     let word = &last[..word_ends(last).next().unwrap_or(0)];
-    !gone.ends_with(' ') && !kept.starts_with(' ') && !word.is_empty() && first.contains(word)
+    let goes_on = !gone.ends_with(' ') && !kept.is_empty() && !kept.starts_with(' ');
+    goes_on && !word.is_empty() && first.contains(word)
 }
 
 /// `ก่อนวันพุธ เอ้ย ภายในวันศุกร์` came back as `ก่อนวันศุกร์`: what is asked for (`wanted`, to
@@ -565,15 +580,31 @@ fn wish<'a>(
     (!letters(wanted).is_empty() && !again).then_some((wanted, kept, edit))
 }
 
-/// `text` without the words that only lead up to it: `เอ่อ เอาเป็นนมโอ๊ต` is `นมโอ๊ต`.
+/// `text` without the words that only lead up to it: `เอ่อ ไม่ใช่สิ เอาเป็นนมโอ๊ต` is
+/// `นมโอ๊ต`, `เดี๋ยวพรุ่งนี้` is `พรุ่งนี้`.
 fn without_opening(text: &str) -> &str {
     static OPENING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r"^(?:[\s,.]|{HESITATES}|อ่า\s|แบบว่า|แบบ|อะไรนะ|ขอเป็น|เอาเป็น|เป็น|เอา|ไม่(?:ใช่|สิ|สี่))+"
+            r"^(?:[\s,.]|{HESITATES}|อ่า\s|แบบว่า|แบบ|อะไรนะ|ขอเป็น|เอาเป็น|เป็น|เอา)+"
         ))
         .unwrap()
     });
-    &text[OPENING.find(text).map_or(0, |m| m.end())..]
+    let rest = &text[OPENING.find(text).map_or(0, |m| m.end())..];
+    let word = corrections(rest)
+        .first()
+        .filter(|c| c.start == 0)
+        .map(|c| c.end);
+    let word = word.or_else(|| {
+        let word = ["ไม่ใช่", "ไม่สี่", "เดี๋ยว"]
+            .into_iter()
+            .find(|w| rest.starts_with(w))?;
+        // `เดี๋ยวนี้` and `เดี๋ยวเดียว` say when.
+        let when = ["เดี๋ยวนี้", "เดี๋ยวเดียว"]
+            .iter()
+            .any(|when| rest.starts_with(when));
+        (!when).then_some(word.len())
+    });
+    word.map_or(rest, |end| without_opening(&rest[end..]))
 }
 
 /// Where each word of `text` ends.
@@ -756,7 +787,7 @@ fn lost_a_no(before: &str, after: &str, edits: &[Edit]) -> bool {
 /// after `เอ้ย`, the word takes back what was said before; like this it says what is not wanted.
 fn wants_the_other(before: &str, after: &str) -> bool {
     static NOT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?:ไม่ใช่|ไม่เอา)(?P<what>[^\s,.]+)").unwrap());
+        LazyLock::new(|| Regex::new(r"(?:ไม่ใช่|ไม่เอา)(?P<what>[^\s,.]+(?:\s\d+)?)").unwrap());
     static OPENED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!(r"(?:{TAKES_BACK}|{HESITATES})[\s,.]*$")).unwrap());
     // How often it is said as something wanted.
@@ -1213,6 +1244,43 @@ mod tests {
                 "ใช้ฟอนต์สารบัญ",
                 "ใช้ฟอนต์กนิษฐ์ตรงหัวข้อ",
             ),
+            // Two of these words in a row.
+            (
+                "เอายางเบอร์ 12 อุ๊ย ไม่ใช่สิ เบอร์ 14 มาเปลี่ยนให้ด้วย",
+                "เอายางเบอร์ 12 มาเปลี่ยนให้ด้วย",
+                "เอายางเบอร์ 14 มาเปลี่ยนให้ด้วย",
+            ),
+            (
+                "ส่งให้พี่แดงที่คลังสินค้า เอ้ย เปลี่ยนใจ เอาเป็น พี่ดำ",
+                "ส่งให้พี่แดงที่คลังสินค้า",
+                "ส่งให้พี่ดำที่คลังสินค้า",
+            ),
+            (
+                "ค่าของ 1,250 บาท เอ้ย 1,280 บาท",
+                "ค่าของ 1,250 บาท",
+                "ค่าของ 1,280 บาท",
+            ),
+            // `เดี๋ยว` may go.
+            (
+                "เย็นนี้ผมจะแวะไปเอากุญแจ เอ้ย เดี๋ยวพรุ่งนี้ผมจะแวะไปเอากุญแจ",
+                "เย็นนี้ผมจะแวะไปเอากุญแจ",
+                "พรุ่งนี้ผมจะแวะไปเอากุญแจ",
+            ),
+            (
+                "ฝากของไว้กับยาม เปลี่ยนใจ เดี๋ยวฝากไว้กับร้านกาแฟดีกว่า",
+                "ฝากของไว้กับยาม",
+                "ฝากของไว้กับร้านกาแฟดีกว่า",
+            ),
+            (
+                "ส่งใบลาให้พี่หนุ่มที่บัญชี เปลี่ยนเป็นพี่หน่อย",
+                "ส่งใบลาให้พี่หนุ่มที่บัญชี",
+                "ส่งใบลาให้พี่หน่อยที่บัญชี",
+            ),
+            (
+                "เตรียมห้องประชุมใหญ่ไว้ด้วย เอ้ย ห้องประชุมเล็ก แล้วฝากเช็กเครื่องฉาย",
+                "เตรียมห้องประชุมใหญ่ไว้ด้วย แล้วฝากเช็กเครื่องฉาย",
+                "เตรียมห้องประชุมเล็กไว้ด้วย แล้วฝากเช็กเครื่องฉาย",
+            ),
         ] {
             assert!(other_words(said, lost), "{said} -> {lost}");
             assert!(!other_words(said, answer), "{said} -> {answer}");
@@ -1224,6 +1292,19 @@ mod tests {
             "ลูกค้าจะเปลี่ยนใจไหม",
         ] {
             assert!(!other_words(said, &format!("{said}ครับ")), "{said}");
+        }
+    }
+
+    #[test]
+    fn what_only_leads_up_to_a_wish() {
+        for (text, wish) in [
+            (" เอ่อ ไม่ใช่สิ เอาเป็นนมโอ๊ต", "นมโอ๊ต"),
+            (" เดี๋ยวนะ เดี๋ยวพรุ่งนี้", "พรุ่งนี้"),
+            // These are the wish.
+            (" เดี๋ยวนี้เลย", "เดี๋ยวนี้เลย"),
+            (" ไม่สิ้นสุด", "ไม่สิ้นสุด"),
+        ] {
+            assert_eq!(without_opening(text), wish);
         }
     }
 
@@ -1251,6 +1332,10 @@ mod tests {
         assert!(other_words(said, "เอาแบบสะพายหลังนะ"));
         assert!(other_words(said, "เอาแบบสะพายหลังนะ ไม่ใช่แบบสะพายหลัง"));
         assert!(!other_words(said, said));
+        assert!(other_words(
+            "ห้อง 11 กับห้อง 12 ไม่ใช่ห้อง 13 ที่น้ำรั่ว",
+            "ห้อง 13 ที่น้ำรั่ว"
+        ));
         assert!(other_words("มันไม่ใช่ แบบนั้น", "มันแบบนั้น"));
         assert!(!other_words("เจอกันบ่ายสอง เอ้ย ไม่ใช่บ่ายสาม", "เจอกันบ่ายสาม"));
     }
