@@ -4,7 +4,7 @@
 //! whenever the polisher's answer is late or not what was said (`x1_guard`).
 use super::{
     ModelLlm, cleanup_generation,
-    x1_guard::{other_words, taken_back_between},
+    x1_guard::{changes, corrections, other_words, taken_back_between, without_the_request},
 };
 use oliv_pipeline::{
     audio, commands,
@@ -442,24 +442,59 @@ pub(super) fn letters(s: &str) -> Vec<char> {
 /// can begin in the middle of the draft, or skip a clause.
 fn left_out(before: &str, after: &str) -> bool {
     const WINDOW: usize = 8;
+    /// As much of a passage can be what the speaker took back, with the words that say so.
+    const TAKEN_BACK: usize = 50;
     // Numbers written as digits are shorter, and nothing is missing.
-    let before = letters(&thai_format::format_numbers(before).0);
+    let before = thai_format::format_numbers(before).0;
     let after = letters(&thai_format::format_numbers(after).0);
+    let (before, changes) = without_restarts(&before);
     let shorter = before.len().saturating_sub(after.len());
     if shorter < 30 {
         return false;
     }
     let kept: HashSet<&[char]> = after.windows(WINDOW).collect();
-    // The longest stretch of the draft that shares no window with the answer.
+    // The longest stretch of the draft that shares no window with the answer,
+    // but for what the speaker took back in it.
     let (mut found, mut missing) = (0, 0);
+    let mut stretch = |from: usize, to: usize| {
+        let back = changes.iter().rfind(|end| from < **end && **end <= to);
+        let back = back.map_or(0, |end| end - from);
+        missing = missing.max(to - from - if back <= TAKEN_BACK { back } else { 0 });
+    };
     for (at, window) in before.windows(WINDOW).enumerate() {
         if kept.contains(window) {
-            missing = missing.max(at.saturating_sub(found));
+            stretch(found.min(at), at);
             found = at + WINDOW;
         }
     }
-    missing = missing.max(before.len().saturating_sub(found));
+    stretch(found.min(before.len()), before.len());
     missing >= 40 || (missing >= 20 && shorter >= 50)
+}
+
+/// The letters of `ช่วยเขียนอีเมลหาลูกค้า ไม่ใช่สิ ช่วยเขียนอีเมลหาหัวหน้า` without what was
+/// started over, and where the words end that take back others (`corrections`).
+fn without_restarts(text: &str) -> (Vec<char>, Vec<usize>) {
+    const SAME: usize = 8;
+    const LONGEST: usize = 120;
+    let mut said = letters(text);
+    let (mut ends, mut intact) = (Vec::new(), said.len());
+    for change in corrections(text).iter().rev() {
+        let [from, to] = [change.start, change.end].map(|at| letters(&text[..at]).len());
+        if to > intact {
+            continue;
+        }
+        let again = said.get(to..to + SAME);
+        let first = again.and_then(|again| said[..from].windows(SAME).rposition(|w| w == again));
+        if let Some(start) = first.filter(|start| to - start <= LONGEST) {
+            said.drain(start..to);
+            ends.iter_mut().for_each(|end| *end -= to - start);
+            intact = start;
+        } else {
+            ends.push(to);
+        }
+    }
+    ends.reverse();
+    (said, ends)
 }
 
 /// The answer says a passage of twenty letters more often than the draft did,
@@ -656,6 +691,8 @@ fn polish(
                 if !safe_polisher_v2(text, answer, reply.finished, opts.smart) {
                     continue;
                 }
+                let once = without_the_request(text, answer);
+                let answer = once.as_deref().unwrap_or(answer);
                 if kept.is_some() && !steps.contains(&"numbers-kept") {
                     steps.push("numbers-kept");
                 }
@@ -665,7 +702,7 @@ fn polish(
                     (None, None) => None,
                 };
                 steps.extend(step.filter(|s| !steps.contains(s)));
-                tidy |= needs_tidying(answer);
+                tidy |= needs_tidying(answer) || !changes(answer).is_empty();
                 polished = Some(answer.to_owned());
             }
             Err(e) => {
@@ -1103,6 +1140,21 @@ mod tests {
         assert!(!left_out(
             "ฝากแจ้งช่างว่าเราเลือกสีผนังแล้ว ไม่สิ ยังไม่ได้เลือก แจ้งว่าเดี๋ยวเลือกให้วันเสาร์หน้าค่ะ",
             "ฝากแจ้งช่างว่าเดี๋ยวเลือกสีผนังให้วันเสาร์หน้าค่ะ"
+        ));
+        // Started over, and something long taken back.
+        assert!(!left_out(
+            "ช่วยเขียนข้อความชวนเพื่อนบ้านมางานขึ้นบ้านใหม่วันเสาร์หน้า ไม่ใช่สิ ช่วยเขียนข้อความชวนเพื่อนบ้านมาทำบุญวันอาทิตย์",
+            "ช่วยเขียนข้อความชวนเพื่อนบ้านมาทำบุญวันอาทิตย์"
+        ));
+        let (taken_back, wish) = (
+            "เดี๋ยวจะไปซื้อดินกับกระถางมาปลูกมะเขือเทศที่ระเบียง",
+            "ต้นไม้ที่เขาเพาะไว้แล้วมาวางแทน",
+        );
+        let said = format!("{taken_back} เปลี่ยนใจ เอาเป็น{wish}");
+        assert!(!left_out(&said, &format!("เดี๋ยวจะไปซื้อ{wish}")));
+        assert!(left_out(
+            &format!("{opening} {said}"),
+            &format!("เดี๋ยวจะไปซื้อ{wish}")
         ));
     }
 

@@ -27,6 +27,10 @@ is little left to wait for when you let go.
 - **Change your mind, keep the change.** After "ขอลาเต้เย็นหนึ่งแก้ว เปลี่ยนเป็นนมโอ๊ต"
   the oat milk could be missing from the text. Now OLIV checks that what you change
   to is there, and if it isn't, types what you said.
+- **Change one thing, keep the rest.** After "ถ่ายรูปรับปริญญาที่คณะตอนเจ็ดโมงเช้า
+  เปลี่ยนเป็นที่สวนริมน้ำ" the hour was gone along with the place. Now OLIV checks that
+  what you didn't change is still there. And more of your corrections are made,
+  whether you say เอ้ย, ไม่ใช่สิ, เปลี่ยนใจ or "I mean".
 - **A busy Mac holds you up once.** When your Mac was too busy to finish a text,
   the next one had to wait for it too.
 
