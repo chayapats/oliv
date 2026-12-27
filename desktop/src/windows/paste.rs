@@ -22,6 +22,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const SETTLE: Duration = Duration::from_millis(400);
 const MAX_BACKUP: usize = 256 * 1024 * 1024;
+/// What Windows and programs that collect copies look for beside a text: it is
+/// not for the clipboard history (Win+V), not for the cloud, not for them.
+const PRIVATE: [(&str, u32); 3] = [
+    ("ExcludeClipboardContentFromMonitorProcessing", 1),
+    ("CanIncludeInClipboardHistory", 0),
+    ("CanUploadToCloudClipboard", 0),
+];
 static SERIAL: Mutex<()> = Mutex::new(());
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -144,6 +151,23 @@ impl Data {
         Ok(data)
     }
 
+    fn number(format: u16, value: u32) -> Result<Self, String> {
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of::<u32>()) };
+        if handle.is_null() {
+            return Err("clipboard allocation failed".into());
+        }
+        let data = Self { format, handle };
+        let buffer = unsafe { GlobalLock(handle) }.cast::<u32>();
+        if buffer.is_null() {
+            return Err("clipboard memory lock failed".into());
+        }
+        unsafe {
+            buffer.write(value);
+            GlobalUnlock(handle);
+        }
+        Ok(data)
+    }
+
     /// Caller keeps the clipboard open throughout snapshot and replacement.
     fn duplicate(format: u16, total: &mut usize) -> Result<Self, String> {
         if format == CF_OWNERDISPLAY || (CF_PRIVATEFIRST..=CF_GDIOBJLAST).contains(&format) {
@@ -220,6 +244,14 @@ fn clipboard_text(text: &str) -> Result<Vec<u16>, String> {
         .collect())
 }
 
+fn registered(name: &str) -> Result<u16, String> {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    match unsafe { RegisterClipboardFormatW(name.as_ptr()) } as u16 {
+        0 => Err("register clipboard format failed".into()),
+        format => Ok(format),
+    }
+}
+
 /// Sequence numbers also change when Windows synthesizes ANSI/OEM text after
 /// CloseClipboard. A unique registered marker identifies this paste across
 /// those conversions. The marker alone is insufficient: clipboard managers
@@ -227,6 +259,7 @@ fn clipboard_text(text: &str) -> Result<Vec<u16>, String> {
 struct PasteStamp {
     data: Data,
     marker: Data,
+    private: Vec<Data>,
     text: Vec<u16>,
     marker_text: Vec<u16>,
     sequence: u32,
@@ -234,11 +267,7 @@ struct PasteStamp {
 
 impl PasteStamp {
     fn new(text: &str) -> Result<Self, String> {
-        let name: Vec<u16> = "Oliv.Paste.Transaction.v1\0".encode_utf16().collect();
-        let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) } as u16;
-        if format == 0 {
-            return Err("register clipboard transaction format failed".into());
-        }
+        let format = registered("Oliv.Paste.Transaction.v1")?;
         let token = format!(
             "{}:{}:{}",
             std::process::id(),
@@ -253,6 +282,10 @@ impl PasteStamp {
         Ok(Self {
             data: Data::text(text)?,
             marker,
+            private: PRIVATE
+                .into_iter()
+                .map(|(name, value)| Data::number(registered(name)?, value))
+                .collect::<Result<_, _>>()?,
             text: clipboard_text(text)?,
             marker_text: clipboard_text(&token)?,
             sequence: 0,
@@ -260,6 +293,10 @@ impl PasteStamp {
     }
 
     fn put(&mut self) -> Result<(), String> {
+        // Before the text: without them it does not go on the clipboard.
+        for mark in &mut self.private {
+            mark.put()?;
+        }
         self.data.put()?;
         self.marker.put()?;
         self.sequence = unsafe { GetClipboardSequenceNumber() };
@@ -288,6 +325,7 @@ impl PasteStamp {
                 return unsafe { GetLastError() } == 0;
             }
             if format != self.marker.format as u32
+                && !self.private.iter().any(|mark| format == mark.format as u32)
                 && ![CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT, CF_LOCALE]
                     .into_iter()
                     .any(|allowed| format == allowed as u32)
@@ -900,6 +938,68 @@ mod tests {
             let _open = Open::new(&reader).unwrap();
             assert_eq!(read_test_text(CF_UNICODETEXT), "ทดสอบ Oliv 🫒");
             assert_eq!(read_test_text(format), "structured clipboard 🔹");
+        }
+        original.restore();
+    }
+
+    fn private_marks() -> Vec<Option<u32>> {
+        PRIVATE
+            .into_iter()
+            .map(|(name, _)| {
+                let handle = unsafe { GetClipboardData(registered(name).unwrap() as u32) };
+                if handle.is_null() {
+                    return None;
+                }
+                let value = unsafe { GlobalLock(handle).cast::<u32>().read() };
+                unsafe { GlobalUnlock(handle) };
+                Some(value)
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop; temporarily writes the clipboard"]
+    fn native_dictated_text_is_marked_private_and_the_old_copy_keeps_its_own_marks() {
+        let _serial = DESKTOP_TEST.lock().unwrap();
+        let owner = Owner::new().unwrap();
+        let reader = Owner::new().unwrap();
+        let original = RestoreOnDrop::save(&owner);
+        // An ordinary copy, then one that its program kept out of the history.
+        for marked in [false, true] {
+            {
+                let _open = Open::new(&owner).unwrap();
+                empty().unwrap();
+                Data::text("old clipboard").unwrap().put().unwrap();
+                if marked {
+                    let format = registered("CanIncludeInClipboardHistory").unwrap();
+                    Data::number(format, 0).unwrap().put().unwrap();
+                }
+            }
+            let (mut snapshot, stamp) = {
+                let _open = Open::new(&owner).unwrap();
+                let snapshot = Snapshot::take().unwrap();
+                empty().unwrap();
+                let mut stamp = PasteStamp::new("dictated text").unwrap();
+                stamp.put().unwrap();
+                (snapshot, stamp)
+            };
+            {
+                let _open = Open::new(&reader).unwrap();
+                assert_eq!(read_test_text(CF_UNICODETEXT), "dictated text");
+                assert_eq!(private_marks(), [Some(1), Some(0), Some(0)]);
+                // Windows adds formats now; the marks must not look like a
+                // newer copy, or the old clipboard would not come back.
+                assert!(!unsafe { GetClipboardData(CF_TEXT as u32) }.is_null());
+            }
+            {
+                let _open = Open::new(&owner).unwrap();
+                assert!(snapshot.restore_if_current(&owner, &stamp).unwrap());
+            }
+            {
+                let _open = Open::new(&reader).unwrap();
+                assert_eq!(read_test_text(CF_UNICODETEXT), "old clipboard");
+                assert_eq!(private_marks(), [None, marked.then_some(0), None]);
+            }
         }
         original.restore();
     }
