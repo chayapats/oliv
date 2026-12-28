@@ -12,11 +12,14 @@ use crate::llm::Llm;
 use crate::pyu::{is_blank, strip};
 use serde::Serialize;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct LocalOutcome {
     #[serde(flatten)]
     pub outcome: Outcome,
     pub format_commands_fired: usize,
+    /// See `commands::around`.
+    #[serde(skip)]
+    pub breaks: (String, String),
 }
 
 pub fn clean(
@@ -212,6 +215,7 @@ fn standard(
     let mut final_text = if separators.is_empty() {
         cleaned.pop().unwrap_or_default()
     } else {
+        out.breaks = crate::commands::around(&cleaned, &separators);
         crate::commands::join(&cleaned, &separators)
     };
     if opts.thai_format && !is_blank(&final_text) {

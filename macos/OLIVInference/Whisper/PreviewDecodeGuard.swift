@@ -150,6 +150,14 @@ enum WhisperDecodeBudget {
 enum WhisperRepetition {
     static let threshold = 2.4
 
+    /// Whether an answer is a loop of the decoder. Somebody may also say one
+    /// thing over and over: decoding that again gives it again, five times. The
+    /// first answer, which takes the likeliest word every time, never leaves a
+    /// loop before the decoder is full. The later ones, which draw lots, may.
+    static func isLoop(ratio: Double, temperature: Float, reachedLimit: Bool) -> Bool {
+        ratio > threshold && (reachedLimit || temperature > 0)
+    }
+
     /// ASCII as it is; each other character one byte, numbered in the order
     /// it first appears. A text with more than 128 different non-ASCII
     /// characters keeps its UTF-8 bytes, as before.

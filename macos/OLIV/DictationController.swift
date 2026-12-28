@@ -176,6 +176,11 @@ final class DictationController {
     /// Paces previews to this Mac for the whole app run (see LivePreview.swift).
     let previewPacer = LivePreviewPacer()
     private var previewSession: LivePreviewSession?
+    /// What is over of a long dictation is worked on while the key is held.
+    private var workAhead: WorkAhead?
+    private let modelTurn = ModelTurn()
+    /// Test seam: who does that work (default: the sidecar).
+    var aheadWorker: ((_ samples: [Float], _ options: DictationOptions, _ first: Bool) throws -> Int)?
     /// Test seams: how a preview is transcribed and cancelled (default: the
     /// sidecar), and what the HUD was shown.
     var previewTranscriber: ((_ samples: [Float], _ engine: String, _ seq: Int) throws -> LivePreviewResult)?
@@ -539,6 +544,7 @@ final class DictationController {
         cleanupPrewarm?.finish()
         cleanupPrewarm = nil
         stopPreview()
+        stopWorkAhead()
         let request = captureRequest ?? stoppingRequest
         captureRequest = nil
         stoppingRequest = nil
@@ -671,6 +677,7 @@ final class DictationController {
         if captureWorker.isDeviceLive {
             if showHUD { hud?.show(phase: .recording) }
             startPreview()
+            startWorkAhead()
             if let seconds = captureWorker.startupSeconds {
                 NSLog("OLIV microphone ready: startup=%.0fms", seconds * 1000)
             }
@@ -691,6 +698,7 @@ final class DictationController {
         guard let request = captureRequest else { return }
         // First: the final pass must not queue behind a preview.
         stopPreview()
+        stopWorkAhead()
         captureRequest = nil
         let cleanupPrewarm = self.cleanupPrewarm
         self.cleanupPrewarm = nil
@@ -1112,7 +1120,7 @@ final class DictationController {
         guard let transcribe else { return }
         let cancel: (Int) -> Void = previewCanceller ?? { sidecar?.cancelPreviews(through: $0) }
         let worker = captureWorker
-        let session = LivePreviewSession(pacer: pacer, hooks: .init(
+        let session = LivePreviewSession(pacer: pacer, turn: modelTurn, hooks: .init(
             latestSamples: { worker.copyLatestSamples(into: &$0) },
             transcribe: { samples, seq in try transcribe(samples, engine, seq) },
             cancel: cancel,
@@ -1150,6 +1158,41 @@ final class DictationController {
     private func stopPreview() {
         previewSession?.stop()
         previewSession = nil
+    }
+
+    // MARK: Work ahead
+
+    /// With the options as they are now: were they others at release, the
+    /// worker would only write its text again.
+    private func startWorkAhead() {
+        let engine = recordingEngine ?? sttEngine
+        guard workAhead == nil, LivePreview.isEligible(engine: engine), recordingMode != .command else { return }
+        let worker: ([Float], DictationOptions, Bool) throws -> Int
+        if let aheadWorker {
+            worker = aheadWorker
+        } else if let sidecar {
+            worker = { try sidecar.ahead(samples: $0, engine: engine, options: $1, first: $2) }
+        } else {
+            return
+        }
+        let cleanup = Self.resolveCleanup(globalEnabled: cleanupEnabled, verbatimApps: verbatimApps,
+                                          frontmostBundleID: frontmostBundleID())
+        let options = options(engine: engine, cleanup: cleanup, mode: recordingMode)
+        let capture = captureWorker, screen = screenCapture
+        let work = WorkAhead(turn: modelTurn, hooks: .init(
+            copy: { capture.copySamples(from: $0, into: &$1) },
+            work: { samples, first in
+                var options = options
+                options.screenText = screen?.soFar ?? []
+                return try worker(samples, options, first)
+            }))
+        workAhead = work
+        work.start()
+    }
+
+    private func stopWorkAhead() {
+        workAhead?.stop()
+        workAhead = nil
     }
 
     /// "Remember “grafannah” → “Grafana”? Answer in My words".

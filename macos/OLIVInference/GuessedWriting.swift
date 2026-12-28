@@ -106,10 +106,12 @@ extension GuessedWriting {
     }
 
     /// `last`: the prompt's last token, still to be read. `scored`: whether the
-    /// likelihoods are wanted.
-    static func write(after last: Int, draft: [Int], maxTokens: Int, scored: Bool, cache: [RewindableCache], model: Gemma4Model) -> Written {
+    /// likelihoods are wanted. `late`: whether nobody waits for the answer any
+    /// more; it then ends where it is.
+    static func write(after last: Int, draft: [Int], maxTokens: Int, scored: Bool, cache: [RewindableCache], model: Gemma4Model, late: () -> Bool) -> Written {
         var out = Written(), place = Place(draft + [GemmaHearing.turnEnd]), token = last
         while true {
+            if late() { out.stopReason = "late"; return out }
             let guess = place.guess
             let scores = model(MLXArray([token] + guess).expandedDimensions(axis: 0), cache: cache)[0]
             let best = scores.argMax(axis: -1)

@@ -15,14 +15,14 @@ const MOST_GAIN: f32 = 100.0;
 /// How likely a piece of 32 ms has to be speech. `MAYBE` keeps whispers and
 /// voices next to a fan, and lets one noise in five through.
 const SURE: f32 = 0.5;
-const MAYBE: f32 = 0.2;
+pub(crate) const MAYBE: f32 = 0.2;
 /// That many pieces have to be: a short "ค่ะ" has five.
 const LEAST_SPEECH: usize = 3;
 /// Hz. Below every voice: what a car or an air conditioner does there can be
 /// louder than the voice, and hide it.
 const RUMBLE: f64 = 80.0;
 
-fn loudness(samples: &[f32]) -> f32 {
+pub(crate) fn loudness(samples: &[f32]) -> f32 {
     let square: f64 = samples.iter().map(|x| f64::from(x * x)).sum();
     (square / samples.len().max(1) as f64).sqrt() as f32
 }
@@ -84,10 +84,10 @@ fn without_rumble(samples: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// `least` pieces have to be `MAYBE` when there are not enough `SURE` ones.
-fn speaking(samples: &[f32], least: usize) -> Option<Voice> {
-    // Loud enough to be recognised as speech, from the loud parts whatever
-    // they are, and without any of it going past full scale.
+/// How many times louder a recording has to be for its speech to be recognised
+/// as such, from the loud parts whatever they are, and without any of it going
+/// past full scale.
+pub(crate) fn recognisable(samples: &[f32]) -> f32 {
     let loud = percentile(
         samples
             .as_chunks::<480>()
@@ -98,7 +98,12 @@ fn speaking(samples: &[f32], least: usize) -> Option<Voice> {
         0.95,
     );
     let peak = samples.iter().fold(0f32, |most, x| most.max(x.abs()));
-    let first = (VOICE / loud).min(0.98 / peak).clamp(1.0, MOST_GAIN);
+    (VOICE / loud).min(0.98 / peak).clamp(1.0, MOST_GAIN)
+}
+
+/// `least` pieces have to be `MAYBE` when there are not enough `SURE` ones.
+fn speaking(samples: &[f32], least: usize) -> Option<Voice> {
+    let first = recognisable(samples);
     let raised: Vec<f32> = samples.iter().map(|x| x * first).collect();
     let (mut sure, mut maybe) = (Vec::new(), Vec::new());
     for (chance, piece) in voice::chances(&raised).zip(raised.chunks(voice::PIECE)) {

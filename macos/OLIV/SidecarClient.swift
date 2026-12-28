@@ -105,11 +105,11 @@ final class SidecarClient {
     static let dictateTimeout: TimeInterval = 45.0
     /// The ceiling for one utterance of `audioSeconds`: `dictateTimeout` up
     /// to 20 s of audio, then growing with the recording (which may be 10
-    /// minutes long). It stays above the worker's own limits for the same
-    /// audio, `stt_timeout` and `patience` in oliv-sidecar together: a worker
-    /// that is killed while it works loses what was said.
+    /// minutes long). It stays above the worker's own limits, `stt_timeout` and
+    /// `patience` in oliv-sidecar together for every part it cuts the recording
+    /// into: a worker that is killed while it works loses what was said.
     static func dictateTimeout(audioSeconds: Double) -> TimeInterval {
-        dictateTimeout + 1.5 * max(0, audioSeconds - 20)
+        dictateTimeout + 6.5 * max(0, audioSeconds - 20)
     }
     static let pingTimeout: TimeInterval = 5.0
 

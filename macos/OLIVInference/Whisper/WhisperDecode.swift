@@ -183,7 +183,8 @@ extension WhisperModel {
                                               avgLogprob: result.avgLogprob, compressionRatio: ratio,
                                               reachedLimit: result.reachedLimit,
                                               audioSeconds: Double(segmentSize) / 100))
-                sound = result.avgLogprob >= -1 && ratio <= WhisperRepetition.threshold
+                sound = result.avgLogprob >= -1 && !WhisperRepetition.isLoop(
+                    ratio: ratio, temperature: temperature, reachedLimit: result.reachedLimit)
                 if temperature == 0 { runaway = result.reachedLimit && !sound }
                 if sound || result.noSpeechProbability > 0.6 || short != nil { break }
             }

@@ -4,7 +4,7 @@
 
 How well OLIV hears Thai, and Thai mixed with English. How fast it is, and how much memory it takes.
 
-Measured on 24 and 25 December 2026 with OLIV 0.3.1 and 0.3.2.
+Measured on 24 and 25 December 2026 with OLIV 0.3.1, 0.3.2 and 0.3.3.
 
 [Main README](../README.md) · [อ่านภาษาไทย](../README.th.md) · [Older OLIV versions](README.md)
 
@@ -20,7 +20,8 @@ Measured on 24 and 25 December 2026 with OLIV 0.3.1 and 0.3.2.
 - **On plain Thai it doesn't lead.** On sentences read aloud it is level with the
   good open models. On television it makes more mistakes than several of them.
 - **It is quick, on your own Mac.** Half a second for a sentence on an M4 Pro, one
-  to three seconds on a MacBook Air with M1 and 8 GB.
+  to three seconds on a MacBook Air with M1 and 8 GB. After minutes of talking,
+  the M4 Pro needs about two seconds, and the MacBook Air four or more.
 
 All numbers are the share of letters that came out wrong. **Lower is better.**
 
@@ -50,6 +51,10 @@ recorded very quietly. That is what 0.3.2 mends, see [Quiet voices and
 noise](#quiet-voices-and-noise). Drawing the clips again at random moves OLIV
 0.3.2 between 2.3 and 3.0 on FLEURS, and between 5.8 and 6.7 on TVSpeech.
 
+For clips of up to 28 seconds, OLIV 0.3.3 writes the same texts as 0.3.2. On
+our engine for Linux it comes to 2.69 on FLEURS, as before, and to 6.17 on
+TVSpeech, against 6.24. There, 251 of the 570 clips are longer than that.
+
 ## Thai mixed with English
 
 There is no public test for this that we know of, so we cut two sets from Thai
@@ -69,7 +74,7 @@ English words in them. Every model heard the same pieces.
 | Qwen3-ASR 1.7B | 19.1 / 15.1 | 85 % / 71 % | 9.1 / 4.4 |
 | Whisper large-v3 Turbo | 23.5 / 13.4 | 65 % / 51 % | 19.7 / 8.6 |
 
-OLIV 0.3.2 writes the same texts as 0.3.1 on both sets.
+OLIV 0.3.2 and 0.3.3 write the same texts as 0.3.1 on both sets.
 
 "Missed" means the word was not there in English letters. Many models write
 English words in Thai letters: ดีพลอย for deploy. The first two columns count that
@@ -121,6 +126,28 @@ What it doesn't solve:
 - **A rumble much louder than your voice.** A third of the letters are wrong at
   10 dB more, and 0.3.2 types nothing for 9 of 183 clips, against 2.
 
+## Long dictations
+
+New in 0.3.3. Before, OLIV wrote nothing until you let go, and a recording of more
+than 28 seconds was tidied without a second listen. Now it writes while you
+speak, in parts that end where you pause, and listens to every part again. Only on
+a slow Mac may the last part go without.
+
+| | OLIV 0.3.2 | OLIV 0.3.3 |
+|---|---:|---:|
+| Television, 107 recordings of 30 seconds to 5 minutes: letters wrong | 9.5 % | 8.9 % |
+| The same: English words missed | 46 % | 35 % |
+| Thai mixed with English, 35 recordings of 45 seconds to 3½ minutes: letters wrong | 6.5 % | 5.4 % |
+| The same: English words missed | 29 % | 24 % |
+
+Not every text got better. Of the television recordings 46 did, and 23 got worse.
+
+We know of no public set of long Thai dictations with right answers, so we made
+our own: neighbouring clips of TVSpeech, joined again, and pieces of our mixed
+set, one after the other. We looked at these recordings while we built 0.3.3, so
+the numbers may be a little too good. Television ran on a Mac, the mixed ones on
+OLIV's engine for Linux.
+
 ## Speed
 
 From letting go of the key until the text is there, the middle value:
@@ -130,29 +157,45 @@ From letting go of the key until the text is there, the middle value:
 | up to 5 seconds | 0.3 s | 0.7–1.7 s |
 | 5 to 10 seconds | 0.5 s | 1.7–3.1 s for 7 to 13 seconds |
 | 10 to 20 seconds | 0.8 s | not measured |
-| 20 to 28 seconds | 1.5 s | not measured |
+| 20 to 28 seconds | 1.5 s | about 9 s |
+| 28 to 40 seconds | 1.4 s (0.3.2: 2.0 s) | 8.5 s (0.3.2: 9.2 s) |
+| 40 seconds to a minute | 1.7 s (0.3.2: 3.1 s) | 4.9 s (0.3.2: 9.2 s) |
+| 1 to 2 minutes | 1.4 s (0.3.2: 5.2 s) | 4.4 s (0.3.2: 14.8 s) |
+| 2 to 5 minutes | 1.6 s (0.3.2: 14.4 s) | about 3.6 s (0.3.2: 38 and 67 s) |
 
-M4 Pro: OLIV 0.3.2, 643 clips; 0.3.1 is just as quick. MacBook Air: OLIV 0.3.1, 20
-clips, the quickest and the slowest. The very first sentence after opening OLIV
-takes longer, 5.6 s on the MacBook Air.
+Up to 28 seconds: M4 Pro with OLIV 0.3.2, 643 clips, and 0.3.1 and 0.3.3 are just
+as quick. MacBook Air with OLIV 0.3.1, 20 clips, the quickest and the slowest; the
+9 seconds are from two recordings with 0.3.3.
+Above that: OLIV 0.3.3, on the M4 Pro with the 107 television recordings, on the
+MacBook Air with 37 recordings, but only three of them of 1 to 2 minutes and two
+that were longer. They are fast talk without a break. If you pause to think, OLIV
+gets further ahead.
+
+**Where a MacBook Air with M1 is slow.** Half a minute of fast talk takes it
+about nine seconds, because there was no time to work ahead. When a model gets
+stuck on a word, or writes on and on, it took up to 22 seconds. 0.3.3 changes
+neither. The very first sentence after opening OLIV takes longer too, 5.6 s.
 
 ## Memory
 
 | | In use | Highest |
 |---|---:|---:|
 | M4 Pro, OLIV 0.3.2, 495 dictations in a row | 2.3–2.5 GB | 2.7 GB |
+| M4 Pro, OLIV 0.3.3, dictations of up to 5 minutes | 2.6 GB | 2.9 GB |
 | MacBook Air M1, 8 GB, OLIV 0.3.1 | 2.3 GB | 2.5 GB |
 
 After a while without dictating, OLIV gives most of it back. OLIV 0.3.1 kept
-1 MB or more of every dictation until you quit it; 0.3.2 doesn't.
+1 MB or more of every dictation until you quit it; later versions don't. Long
+dictations took just as much with 0.3.2.
 
 ## How it was measured
 
 - **The app's own engine.** Every recording went through the same steps as when
   you hold the key: speech model, second listen, tidying, numbers, spelling. No
   personal words were added.
-- **Where.** On a Mac, but for two things: TVSpeech with 0.3.1, and quiet voices and
-  noise. Those ran on OLIV's engine for Linux, with the same models. It gives the
+- **Where.** On a Mac, but for three things: TVSpeech with 0.3.1 and 0.3.3, quiet
+  voices and noise, and the long mixed recordings. Those ran on OLIV's engine for
+  Linux, with the same models. It gives the
   same text but for rounding: with 0.3.2, 2.69 on FLEURS against 2.63 on the Mac,
   and 6.24 on TVSpeech against 6.28.
 - **Letters wrong** is the character error rate. FLEURS and TVSpeech: the average

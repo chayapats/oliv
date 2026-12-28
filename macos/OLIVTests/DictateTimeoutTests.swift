@@ -10,15 +10,21 @@ final class DictateTimeoutTests: XCTestCase {
     }
 
     func testALongRecordingIsGivenLongerThanTheWorkerNeeds() {
-        // The worker's own limits in oliv-sidecar: `stt_timeout` for the speech,
-        // then `patience` for the polisher.
+        // The worker's own limits in oliv-sidecar for a part of a recording:
+        // `stt_timeout` for the speech, then `patience` for the polisher.
         func worker(_ seconds: Double) -> Double { 30 + max(0, seconds - 20) + 12 }
-        for seconds in [0.0, 20, 30, 51.5, 129, 300, 600] {
-            let app = SidecarClient.dictateTimeout(audioSeconds: seconds)
-            XCTAssertGreaterThan(app, worker(seconds), "\(seconds) s of audio")
+        for seconds in [0.0, 20, 28] {
+            XCTAssertGreaterThan(SidecarClient.dictateTimeout(audioSeconds: seconds), worker(seconds), "\(seconds) s in one")
         }
-        XCTAssertEqual(SidecarClient.dictateTimeout(audioSeconds: 129), 208.5)
-        // The longest recording, 10 minutes.
-        XCTAssertEqual(SidecarClient.dictateTimeout(audioSeconds: 600), 915)
+        for seconds in [28.1, 40, 51.5, 129, 300, 600] {
+            // `parts` in oliv-text: from 12 to 28 s, and what is left.
+            for part in [12.0, 20, 28] {
+                var needed = 0.0, left = seconds
+                while left > 28 { needed += worker(part); left -= part }
+                // Where two parts meet the text can be written once more (`mend`).
+                needed += worker(left) + 4 * ((seconds - left) / part).rounded()
+                XCTAssertGreaterThan(SidecarClient.dictateTimeout(audioSeconds: seconds), needed, "\(seconds) s in parts of \(part) s")
+            }
+        }
     }
 }
